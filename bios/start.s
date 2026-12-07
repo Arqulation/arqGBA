@@ -20,6 +20,12 @@
 .equ SWI_COUNT, 0x2B
 @ Iterations of the wait before the game starts, from the start of line 126.
 .equ BOOT_LINE_WAIT, 204
+@ One-cycle steps before the waits for lines 125 and 126. Those read VCOUNT every 7 cycles, and a line
+@ is 176 of those, so they see line 126 start up to 6 cycles late, by how many cycles everything before
+@ them took, the splash's among them. This many steps put the game's first instruction on the
+@ reference's cycle. When the splash changes, tests/bioshandoff.c says whether it still is there, and
+@ each of 0 to 6 is tried for the one that puts it back.
+.equ BOOT_PHASE, 5
 .section .vectors, "ax"
 
 .global vectors
@@ -1548,6 +1554,9 @@ resetBase:
 1:
 	@ The game starts on line 126, 847 cycles into it, as on the reference.
 	mov    r0, #0x04000000
+	.rept BOOT_PHASE
+	nop
+	.endr
 2:
 	ldrh   r2, [r0, #6]
 	cmp    r2, #125
