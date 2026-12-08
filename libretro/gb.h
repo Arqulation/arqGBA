@@ -202,6 +202,11 @@ void libretroGbExactStates(bool exact);
 void libretroGbNetplayStates(bool netplay);
 bool libretroGbSaveState(void* data, size_t size);
 bool libretroGbLoadState(const void* data, size_t size);
+// 32-bit builds up to 2.2 saved each console's part 4 bytes shorter (see stateEnd in arqulators'
+// gb/gb.h): how much shorter all the consoles' parts are, and a copy of them at today's length, to
+// libretroGbStateSize() bytes from one of that many fewer.
+size_t libretroGbNarrowShortfall(void);
+void libretroGbWidenState(const void* narrow, void* data);
 // The link cable: the byte this Game Boy shifts out, and a byte shifted in when the other Game Boy
 // clocks a transfer.
 int libretroGbLinkOut(void);

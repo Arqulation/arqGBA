@@ -1958,6 +1958,43 @@ void libretroGbSetPlayers(int count, bool withAdapter) {
 	}
 }
 
+// An old 32-bit state's console part: everything as now, but the Game Boy's state ends 4 bytes
+// sooner, without stateEnd, which is 0.
+static size_t const NARROW_GAP = sizeof(((struct GB*) 0)->stateEnd);
+
+size_t libretroGbNarrowShortfall(void) {
+	return (players < 2 ? 1 : players) * NARROW_GAP;
+}
+
+static void widenOne(const unsigned char** from, unsigned char** to) {
+	size_t const head = sizeof(STATE_MARK) + gbStateSize() - NARROW_GAP, size = stateSizeOne();
+	memcpy(*to, *from, head);
+	memset(*to + head, 0, NARROW_GAP);
+	memcpy(*to + head + NARROW_GAP, *from + head, size - head - NARROW_GAP);
+	*from += size - NARROW_GAP;
+	*to += size;
+}
+
+void libretroGbWidenState(const void* narrow, void* data) {
+	const unsigned char* from = narrow;
+	unsigned char* to = data;
+	if (players < 2) {
+		widenOne(&from, &to);
+		return;
+	}
+	size_t const lead = players * sizeof(int32_t) + sizeof(adapter);
+	memcpy(to, from, lead);
+	from += lead;
+	to += lead;
+	struct Console* const selected = s;
+	for (int i = 0; i < players; ++i) {
+		s = &consoles[i];
+		widenOne(&from, &to);
+	}
+	s = selected;
+	memcpy(to, from, players * (sizeof(s->pixels) + sizeof(s->shown)));
+}
+
 // With the consoles of a link here, a state holds, in order:
 // - how far each console ran past the last frame;
 // - the adapter;
