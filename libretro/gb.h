@@ -42,6 +42,9 @@ bool libretroGbLoad(const void* rom, size_t size, const char* systemDirectory, e
 void libretroGbUnload(void);
 // Takes effect when a game is loaded or reset.
 void libretroGbSetBootRom(enum LibretroGbBoot);
+// CPU Emulation: the recompiler (where Arqulators has one for this host; the interpreter runs
+// elsewhere) or the interpreter. Takes effect at once.
+void libretroGbSetRecompiler(bool on);
 // The Game Boy's output capacitor, which keeps DC out of its sound: as each model has it, the
 // original Game Boy's on every model (removing the offset, keeping the bass), or none.
 enum LibretroGbFilter {

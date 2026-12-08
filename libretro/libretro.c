@@ -1416,6 +1416,7 @@ static void resetAdvance(struct GBA* machine) {
 static void applyCpuClock(bool loaded) {
 	libretroGbSetCpuClock(4 + clockNow(), loaded);
 	bool const interpreter = optionIs(environment, "arq_gba_cpu_core", "interpreter");
+	libretroGbSetRecompiler(!interpreter);
 	for (int i = 0; !gameBoy && i < playersHere; ++i) {
 		gbaSetOverclock(gbas[i], clockNow());
 		gbaSetInterpreter(gbas[i], interpreter);
@@ -3485,6 +3486,8 @@ static bool loadGameBoy(const struct retro_game_info* game, const struct retro_g
 	readClockOptions(false);
 	booting = true;
 	libretroGbSetCpuClock(4 + clockNow(), false);
+	// The Game Boy starts on the CPU Emulation chosen, without generating code for the interpreter.
+	libretroGbSetRecompiler(!optionIs(environment, "arq_gba_cpu_core", "interpreter"));
 	char error[256];
 	libretroGbSelect(0);
 	// An Action Replay runs the game on top of it, which the Game Boy core loads as its cartridge.

@@ -87,6 +87,8 @@ static char* systemPath;
 static bool hasSystemPath;
 // The boot ROM choice from the option.
 static enum LibretroGbBoot bootWanted = LIBRETRO_GB_BOOT_NINTENDO;
+// CPU Emulation from the option: the recompiler, or the interpreter.
+static bool recompilerWanted = true;
 // -1, or the kind of Mega Duck cartridge (see libretroGbSetMegaDuck)
 static int megaDuckKind = -1;
 // The Mega Duck laptop's controller on the serial port (see libretroGbSetMegaDuckLaptop)
@@ -896,8 +898,25 @@ static void applyCodes(struct Console* c) {
 	}
 }
 
+// Puts a console on the CPU Emulation chosen. The recompiler starts the first time it is wanted and
+// then stays, the interpreter running through it while that is chosen (gbJitSetInterpreter), so a
+// console only on the interpreter never generates code.
+static void applyRecompiler(struct GB* gb) {
+	if (recompilerWanted && !gb->jit) {
+		gbJitInit(gb);
+	}
+	if (gb->jitInterpret == recompilerWanted) {
+		gbJitSetInterpreter(gb, !recompilerWanted);
+	}
+}
+
 // Starts the game as the chosen model, or as its header asks for, in the console's machine.
 static bool start(enum LibretroGbModel model, char* error, size_t errorSize) {
+	// The recompiler goes first, while the console it compiled for is all there: gbLoad clears the
+	// console, the recompiler's pointer with it. applyRecompiler starts it again at the end.
+	if (s->gb) {
+		gbJitDeinit(s->gb);
+	}
 	s->chosen = model;
 	const unsigned char* const bytes = s->game.data;
 	size_t const size = s->game.size;
@@ -1001,6 +1020,7 @@ static bool start(enum LibretroGbModel model, char* error, size_t errorSize) {
 	memset(s->pixels, 0, sizeof(s->pixels));
 	memset(s->shown, 0, sizeof(s->shown));
 	gbBlankFrame(gb);
+	applyRecompiler(gb);
 	return true;
 }
 
@@ -1051,6 +1071,9 @@ bool libretroGbLoad(const void* rom, size_t size, const char* systemDirectory, e
 }
 
 void libretroGbUnload(void) {
+	if (s->gb) {
+		gbJitDeinit(s->gb);
+	}
 	if (s->cheatOn) {
 		gbCheatCartFree(&s->cheat);
 		s->cheatOn = false;
@@ -1239,6 +1262,15 @@ const int16_t* libretroGbMixSpeech(const int16_t* samples, size_t frames) {
 void libretroGbSetScreen(int which) {
 	screen = which;
 	setColors();
+}
+
+void libretroGbSetRecompiler(bool on) {
+	recompilerWanted = on;
+	for (int i = 0; i < MAX_PLAYERS; ++i) {
+		if (consoles[i].gb) {
+			applyRecompiler(consoles[i].gb);
+		}
+	}
 }
 
 void libretroGbSetLayersShown(unsigned mask) {
