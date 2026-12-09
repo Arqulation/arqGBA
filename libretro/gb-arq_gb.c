@@ -1975,8 +1975,8 @@ void libretroGbSetPrinter(bool on, PrinterOutput output) {
 }
 
 // Real consoles are never in step, and games rely on it: when two try to lead the link at the same
-// moment, Pokemon's handshake never settles. So each console runs a part of a frame behind the one
-// before.
+// moment, a monster-collecting role-playing game's handshake never settles. So each console runs a
+// part of a frame behind the one before.
 void libretroGbSetPlayers(int count, bool withAdapter) {
 	players = count;
 	adapterOn = count > 1 && withAdapter;
