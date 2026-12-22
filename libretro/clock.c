@@ -11,7 +11,8 @@
 // The Clock options, and the Game Boy Advance cartridge's clock. The core gives that clock its time:
 // the device's in Real Time, plus the Clock Offset; the console's own in Game Time and in netplay,
 // where every device must read the same. The console's state holds that time, so rollback and loaded
-// states bring it along. In Game Time it is kept beside the save as the .rtc file:
+// states bring it along, with the time zone it is shown in: another device may be in another. In Game
+// Time the time is kept beside the save as the .rtc file:
 // - 4 bytes, "aGBt";
 // - 8 bytes, the time without the Clock Offset, in the console's cycles since 1970.
 // Game Boy cartridges' clocks are arqGB's, in gb-arq_gb.c, on the same terms.
@@ -22,6 +23,8 @@ enum {
 	CLOCK_SIZE = 12,
 	SECOND = 1 << 24,
 	FRAME_CYCLES = 280896,
+	// Where netplay's clock starts when nothing says: noon on Wednesday, January 1, 2020.
+	FIXED_START = 1577880000,
 	HOUR = 60 * 60,
 };
 
@@ -58,9 +61,78 @@ static void put64(uint8_t* to, int64_t value) {
 	}
 }
 
+// Seconds the device's zone is ahead of UTC.
+long clockLocalOffset(time_t now) {
+	struct tm const local = *localtime(&now);
+	struct tm const utc = *gmtime(&now);
+	int const days = local.tm_year != utc.tm_year ? (local.tm_year > utc.tm_year ? 1 : -1) : local.tm_yday - utc.tm_yday;
+	return ((days * 24L + local.tm_hour - utc.tm_hour) * 60 + local.tm_min - utc.tm_min) * 60 + local.tm_sec - utc.tm_sec;
+}
+
+// The device's zone at a time, as the console keeps it. Zones change on the quarter hour, so it is
+// asked for once in each.
+static int16_t zoneAt(int64_t time) {
+	static int64_t quarter = -1;
+	static int16_t zone;
+	int64_t const seconds = time / SECOND;
+	if (seconds / (15 * 60) != quarter) {
+		quarter = seconds / (15 * 60);
+		zone = GPIO_ZONE + clockLocalOffset((time_t) seconds) / 60;
+	}
+	return zone;
+}
+
 // Whether the console keeps the time, rather than the device.
 static bool consoleTime(void) {
 	return gameTime || netplaySeen;
+}
+
+// What a frame moves a console's own clock on.
+static int64_t frameTime(void) {
+	return (int64_t) FRAME_CYCLES * (gameTime ? percent : 100) / 100;
+}
+
+// Starts the clock of a console that has none yet: where its file left it, or else at the device's
+// time, a frame early, as the next one moves it on. The zone is the device's.
+static void startClock(int player) {
+	int64_t* const kept = &gbas[player]->gpio.rtc.kept;
+	int16_t* const zone = &gbas[player]->gpio.rtc.zone;
+	if (!times[player]) {
+		bool const saved = gameTime && !memcmp(files[player] + CLOCK_MAGIC, "aGBt", 4);
+		times[player] = saved ? get64(files[player] + CLOCK_TIME) : deviceTime();
+	}
+	if (!*kept) {
+		*kept = times[player] + offset * SECOND - frameTime();
+	}
+	if (!*zone) {
+		*zone = zoneAt(*kept);
+	}
+}
+
+// Before a state is made: one from before the first frame has the clock's time too.
+void clockSaving(void) {
+	for (int i = 0; i < playersHere; ++i) {
+		if (hasClock(i)) {
+			startClock(i);
+		}
+	}
+}
+
+// After a state is loaded. In netplay every device loads the same one, so what a state from an older
+// version lacks can't come from the device: the time is when the game last asked, and the zone UTC.
+void clockLoaded(void) {
+	for (int i = 0; netplaySeen && i < playersHere; ++i) {
+		if (!hasClock(i)) {
+			continue;
+		}
+		struct Gpio* const hw = &gbas[i]->gpio;
+		if (!hw->rtc.kept) {
+			hw->rtc.kept = (hw->rtc.lastLatch > 0 ? hw->rtc.lastLatch : (int64_t) FIXED_START) * SECOND;
+		}
+		if (!hw->rtc.zone) {
+			hw->rtc.zone = GPIO_ZONE;
+		}
+	}
 }
 
 void clockFrame(void) {
@@ -72,17 +144,13 @@ void clockFrame(void) {
 			continue;
 		}
 		int64_t* const kept = &gbas[i]->gpio.rtc.kept;
-		if (!times[i]) {
-			bool const saved = gameTime && !memcmp(files[i] + CLOCK_MAGIC, "aGBt", 4);
-			times[i] = saved ? get64(files[i] + CLOCK_TIME) : deviceTime();
-		}
 		if (!consoleTime()) {
 			times[i] = deviceTime();
 			*kept = times[i] + offset * SECOND;
-		} else if (!*kept) {
-			*kept = times[i] + offset * SECOND;
+			gbas[i]->gpio.rtc.zone = zoneAt(*kept);
 		} else {
-			*kept += (int64_t) FRAME_CYCLES * (gameTime ? percent : 100) / 100;
+			startClock(i);
+			*kept += frameTime();
 			times[i] = *kept - offset * SECOND;
 		}
 		memcpy(files[i] + CLOCK_MAGIC, "aGBt", 4);
@@ -116,7 +184,9 @@ static void resetClock(void) {
 	for (int i = 0; i < playersHere; ++i) {
 		if (hasClock(i)) {
 			times[i] = deviceTime();
-			gbas[i]->gpio.rtc.kept = times[i];
+			gbas[i]->gpio.rtc.kept = 0;
+			gbas[i]->gpio.rtc.zone = 0;
+			startClock(i);
 			reset = true;
 		}
 	}

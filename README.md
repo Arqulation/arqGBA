@@ -577,7 +577,9 @@ three.
 
 With Clock Source set to Game Time, the game has a clock of its own. It runs only while the game
 runs, at Clock Speed, and a Game Boy Advance game keeps it in a `.rtc` file too, starting from the
-device's time. A state loaded in Game Time brings its clock with it.
+device's time. A state loaded in Game Time brings its clock with it, so a replay that starts from a
+state plays the same later, or on another device. In Real Time it can't: a game that asks the clock
+gets another answer.
 
 The Clock Offsets move the clock forwards or back. A Game Boy clock stops at day 0, and moving
 forwards again first makes up what it couldn't go back. A game that counts days from its last save
@@ -592,8 +594,8 @@ the reset, so a reset takes two steps.
   back to 0, and Game Time starts again from now. It never sets the clock's power-loss flag, which
   games report as a dead battery.
 
-In netplay, a cartridge's clock counts the console's time from the host's, so every device reads
-the same. Every player needs the same Clock options.
+In netplay, a cartridge's clock counts the console's time from the host's, and shows it in the host's
+time zone, so every device reads the same. Every player needs the same Clock options.
 
 ### Game Boy Advance cartridge hardware
 
