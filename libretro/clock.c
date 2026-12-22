@@ -11,8 +11,10 @@
 // The Clock options, and the Game Boy Advance cartridge's clock. The core gives that clock its time:
 // the device's in Real Time, plus the Clock Offset; the console's own in Game Time and in netplay,
 // where every device must read the same. The console's state holds that time, so rollback and loaded
-// states bring it along, with the time zone it is shown in: another device may be in another. In Game
-// Time the time is kept beside the save as the .rtc file:
+// states bring it along, with the time zone it is shown in: another device may be in another. Fixed
+// Start is Game Time from the same moment each time the game is loaded, so what a game does with the
+// clock is the same on every run; it has no .rtc file. In Game Time the time is kept beside the save
+// as the .rtc file:
 // - 4 bytes, "aGBt";
 // - 8 bytes, the time without the Clock Offset, in the console's cycles since 1970.
 // Game Boy cartridges' clocks are arqGB's, in gb-arq_gb.c, on the same terms.
@@ -23,12 +25,13 @@ enum {
 	CLOCK_SIZE = 12,
 	SECOND = 1 << 24,
 	FRAME_CYCLES = 280896,
-	// Where netplay's clock starts when nothing says: noon on Wednesday, January 1, 2020.
+	// Fixed Start's: noon on Wednesday, January 1, 2020, in no zone.
 	FIXED_START = 1577880000,
 	HOUR = 60 * 60,
 };
 
 static bool gameTime;
+static bool fixedStart;
 // Clock Speed, in percent of the console's time (0 stopped), and Clock Offset, in seconds.
 static unsigned percent = 100;
 static int64_t offset;
@@ -93,19 +96,20 @@ static int64_t frameTime(void) {
 }
 
 // Starts the clock of a console that has none yet: where its file left it, or else at the device's
-// time, a frame early, as the next one moves it on. The zone is the device's.
+// time (Fixed Start's own, with Fixed Start), a frame early, as the next one moves it on. The zone is
+// the device's.
 static void startClock(int player) {
 	int64_t* const kept = &gbas[player]->gpio.rtc.kept;
 	int16_t* const zone = &gbas[player]->gpio.rtc.zone;
 	if (!times[player]) {
-		bool const saved = gameTime && !memcmp(files[player] + CLOCK_MAGIC, "aGBt", 4);
-		times[player] = saved ? get64(files[player] + CLOCK_TIME) : deviceTime();
+		bool const saved = gameTime && !fixedStart && !memcmp(files[player] + CLOCK_MAGIC, "aGBt", 4);
+		times[player] = saved ? get64(files[player] + CLOCK_TIME) : fixedStart ? (int64_t) FIXED_START * SECOND : deviceTime();
 	}
 	if (!*kept) {
 		*kept = times[player] + offset * SECOND - frameTime();
 	}
 	if (!*zone) {
-		*zone = zoneAt(*kept);
+		*zone = fixedStart ? GPIO_ZONE : zoneAt(*kept);
 	}
 }
 
@@ -159,7 +163,7 @@ void clockFrame(void) {
 }
 
 void* clockMemory(int player, size_t* size) {
-	*size = gameTime && hasClock(player) ? CLOCK_SIZE : 0;
+	*size = gameTime && !fixedStart && hasClock(player) ? CLOCK_SIZE : 0;
 	return *size ? files[player] : NULL;
 }
 
@@ -169,7 +173,8 @@ void clockForget(void) {
 }
 
 // Game Boy: the clock as a dead battery leaves it, which a game may notice and ask for the time.
-// Game Boy Advance: the device's time again, the Clock Offsets back to 0 and Game Time from now.
+// Game Boy Advance: the device's time again (or Fixed Start's), the Clock Offsets back to 0 and Game
+// Time from now.
 static void resetClock(void) {
 	if (gameBoy) {
 		notify(libretroGbResetClock() ? "Reset Clock: the clock is cleared, as by a dead battery" : "Reset Clock: this cartridge has no MBC3 clock", 240);
@@ -183,14 +188,14 @@ static void resetClock(void) {
 	bool reset = false;
 	for (int i = 0; i < playersHere; ++i) {
 		if (hasClock(i)) {
-			times[i] = deviceTime();
+			times[i] = fixedStart ? 0 : deviceTime();
 			gbas[i]->gpio.rtc.kept = 0;
 			gbas[i]->gpio.rtc.zone = 0;
 			startClock(i);
 			reset = true;
 		}
 	}
-	notify(reset ? "Reset Clock: the clock is at the device's time" : "Reset Clock: this cartridge has no clock", 240);
+	notify(reset ? fixedStart ? "Reset Clock: the clock is back at its fixed start" : "Reset Clock: the clock is at the device's time" : "Reset Clock: this cartridge has no clock", 240);
 }
 
 void readClockOptions(bool act) {
@@ -198,7 +203,8 @@ void readClockOptions(bool act) {
 		{ "stopped", 0 }, { "0.1x", 10 }, { "0.25x", 25 }, { "0.5x", 50 }, { "0.75x", 75 }, { "1x", 100 }, { "1.25x", 125 },
 		{ "1.5x", 150 }, { "2x", 200 }, { "3x", 300 }, { "4x", 400 }, { "6x", 600 }, { "10x", 1000 }, { "24x", 2400 }, { "60x", 6000 },
 	};
-	gameTime = optionIs(environment, "arq_gba_clock_source", "game");
+	fixedStart = optionIs(environment, "arq_gba_clock_source", "fixed");
+	gameTime = fixedStart || optionIs(environment, "arq_gba_clock_source", "game");
 	percent = optionChoice(environment, "arq_gba_clock_speed", speeds, COUNT(speeds), 100);
 	const char* days = optionValue(environment, "arq_gba_clock_days");
 	const char* hours = optionValue(environment, "arq_gba_clock_hours");
