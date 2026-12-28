@@ -120,7 +120,7 @@ target_link_libraries(gbcmp arqulators-gb ${CMAKE_DL_LIBS} m)
 add_executable(leancmp EXCLUDE_FROM_ALL tests/leancmp.c)
 target_link_libraries(leancmp arq_gba m pthread ZLIB::ZLIB)
 
-# Loading a state keeps the code compiled from RAM only where the state holds the same instructions
+# Loading a state keeps the code compiled from RAM, but that of the words the state holds differently
 if(ARQ_GBA_JIT AND BACKEND)
 	add_executable(statecode EXCLUDE_FROM_ALL tests/statecode.c)
 	target_link_libraries(statecode arq_gba m pthread ZLIB::ZLIB)
