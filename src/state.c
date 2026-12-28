@@ -314,6 +314,25 @@ static uint8_t* moved(struct GBA* gba, uint64_t offset) {
 	return offset ? (uint8_t*) gba + offset : NULL;
 }
 
+// Whether a word of RAM with compiled code is another one in the state. The map has a byte a word, and
+// most of it is empty, so it is looked through 64 words at a time.
+static bool ramCodeChanged(const uint8_t* map, const uint8_t* ram, const uint8_t* saved, size_t words) {
+	static const uint8_t noCode[64];
+	_Static_assert((SIZE_IWRAM / 4) % sizeof(noCode) == 0 && (SIZE_EWRAM / 4) % sizeof(noCode) == 0,
+	               "RAM code maps must hold whole groups");
+	for (size_t group = 0; group < words; group += sizeof(noCode)) {
+		if (!memcmp(map + group, noCode, sizeof(noCode))) {
+			continue;
+		}
+		for (size_t word = group; word < group + sizeof(noCode); ++word) {
+			if (map[word] && memcmp(ram + word * 4, saved + word * 4, 4)) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
 // Whether compiled code covers a word that the state holds differently, or was compiled for other
 // wait states.
 static bool codeChanged(const struct GBA* gba, const struct GBA* saved) {
@@ -322,17 +341,8 @@ static bool codeChanged(const struct GBA* gba, const struct GBA* saved) {
 	    memcmp(gba->waitS32, saved->waitS32, sizeof(gba->waitS32))) {
 		return true;
 	}
-	for (uint32_t word = 0; word < SIZE_IWRAM / 4; ++word) {
-		if (gba->iwramCode[word] && memcmp(&gba->iwram[word * 4], &saved->iwram[word * 4], 4)) {
-			return true;
-		}
-	}
-	for (uint32_t word = 0; word < SIZE_EWRAM / 4; ++word) {
-		if (gba->ewramCode[word] && memcmp(&gba->ewram[word * 4], &saved->ewram[word * 4], 4)) {
-			return true;
-		}
-	}
-	return false;
+	return ramCodeChanged(gba->iwramCode, gba->iwram, saved->iwram, sizeof(gba->iwramCode)) ||
+	       ramCodeChanged(gba->ewramCode, gba->ewram, saved->ewram, sizeof(gba->ewramCode));
 }
 
 // A state comes from a file, or from another console over netplay, so it is checked before it is
@@ -648,7 +658,7 @@ bool gbaLoadState(struct GBA* gba, const void* state, size_t size) {
 		link = &(*link)->next;
 	}
 	stateChecked(gba);
-	bool const flush = codeChanged(host, gba);
+	bool const flush = gba->jit && codeChanged(host, gba);
 	timingResetNextEvent(gba);
 	free(host);
 

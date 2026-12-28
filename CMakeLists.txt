@@ -119,6 +119,13 @@ target_link_libraries(gbcmp arqulators-gb ${CMAKE_DL_LIBS} m)
 # The table-driven CPU against the exact one, an instruction at a time
 add_executable(leancmp EXCLUDE_FROM_ALL tests/leancmp.c)
 target_link_libraries(leancmp arq_gba m pthread ZLIB::ZLIB)
+
+# Loading a state keeps the code compiled from RAM only where the state holds the same instructions
+if(ARQ_GBA_JIT AND BACKEND)
+	add_executable(statecode EXCLUDE_FROM_ALL tests/statecode.c)
+	target_link_libraries(statecode arq_gba m pthread ZLIB::ZLIB)
+endif()
+
 # The cycle on which the BIOS starts the game, against the reference's
 add_executable(bioshandoff EXCLUDE_FROM_ALL tests/bioshandoff.c)
 target_link_libraries(bioshandoff arq_gba m pthread ZLIB::ZLIB)
