@@ -123,6 +123,10 @@ target_link_libraries(leancmp arq_gba m pthread ZLIB::ZLIB)
 add_executable(bioshandoff EXCLUDE_FROM_ALL tests/bioshandoff.c)
 target_link_libraries(bioshandoff arq_gba m pthread ZLIB::ZLIB)
 
+# A state holds none of the sound handed to the frontend already
+add_executable(statesound EXCLUDE_FROM_ALL tests/statesound.c)
+target_link_libraries(statesound arq_gba m pthread ZLIB::ZLIB)
+
 # Differential tests against mGBA: -DMGBA_DIR=<mGBA source tree> -DMGBA_LIB=<libmgba.a built with -DCOLOR_16_BIT>,
 # from a tree with tests/mgba-oracle.patch applied (flash saves complete instantly, as in arqGBA)
 if(MGBA_DIR AND MGBA_LIB)

@@ -173,6 +173,10 @@ static void leaveOutHost(const struct GBA* gba, struct GBA* saved) {
 	saved->gpio.clockSlot = 0;
 	saved->ereader.cardsSlot = 0;
 	saved->gpio.clockContextSlot = 0;
+	// Past what waits to be handed over, the sound buffer holds what was handed over already.
+	if (saved->audio.outCount < sizeof(saved->audio.out) / sizeof(saved->audio.out[0])) {
+		memset(&saved->audio.out[saved->audio.outCount], 0, sizeof(saved->audio.out) - saved->audio.outCount * sizeof(saved->audio.out[0]));
+	}
 	saved->savedata.backed = false;
 	saved->renderer.rgb565 = false;
 	saved->renderer.copy = false;
