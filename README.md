@@ -1045,6 +1045,10 @@ Where the hardware gives no answer, these rules apply:
 - **Game Boy pictures changed while a line is drawn:** compared with the photos of real screens in
   Matt Currie's mealybug-tearoom-tests. All 24 for the original Game Boy match, and 18 of 20 for the
   Color; the other two are 8 pixels off.
+- **Gambatte's hardware tests:** 4386 of 5062 pass; most of the rest time OAM DMA. 14 that 2.6.1
+  passed don't now: eight `dmgpalette_during_m3` tests, which the photos above contradict, and
+  `bgtiledata_spx08`, `spx09` and `spx0A` (`_1` and `_3`), which go by an older Color revision than
+  the CPU CGB D followed here.
 - **Game Boy games:** all of my Game Boy and Game Boy Color games were started and compared with
   SameBoy: 99% and 97% of them match. The rest are not games (BIOS files, cheat cartridges), betas,
   and unlicensed carts that differ on the other cores too.
