@@ -1026,6 +1026,8 @@ Where the hardware gives no answer, these rules apply:
 
 - **Game Boy model (Auto):** Game Boy Color if the header's color flag is `C0`, or `80` unless that
   byte is really the end of an older game's title. Otherwise Game Boy.
+- **Game Boy Color revision:** CPU CGB D, for a game that changes tile sets while a line is being
+  drawn, where the revisions differ.
 - **Unlicensed Game Boy mappers:** chosen by the header logo's checksum, bank-end markers and, for a
   few dumps, the header's CRC.
 - **EEPROM size:** the small one until an address past its end is used.
@@ -1039,6 +1041,9 @@ Where the hardware gives no answer, these rules apply:
 - **mGBA test suite:** every scored category passes in full except Misc edge, at 6 of 12.
 - **Game Boy test ROMs:** 213 of 236 screens match a SameBoy-based build. The rest are SameSuite's
   APU tests, which time the sound channels to a fraction of a CPU cycle.
+- **Game Boy pictures changed while a line is drawn:** compared with the photos of real screens in
+  Matt Currie's mealybug-tearoom-tests. All 24 for the original Game Boy match, and 18 of 20 for the
+  Color; the other two are 8 pixels off.
 - **Game Boy games:** all of my Game Boy and Game Boy Color games were started and compared with
   SameBoy: 99% and 97% of them match. The rest are not games (BIOS files, cheat cartridges), betas,
   and unlicensed carts that differ on the other cores too.
