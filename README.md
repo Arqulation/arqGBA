@@ -1130,7 +1130,6 @@ The test tools also need an mGBA source tree with `tests/mgba-oracle.patch` appl
 - A few unlicensed Game Boy Color cartridges with undocumented protection chips don't boot.
 - Four Game Boy Advances on one device need a fast device with four cores: each console runs on a
   core of its own, and while they link they often wait for each other.
-- The frontend's netplay connects only to another arq_gba, not to RetroArch.
 - Cheat codes mGBA can't run either (Action Replay's slowdown and disabling codes) are left out. A
   code that hooks one of the game's routines runs as the frame ends instead.
 
