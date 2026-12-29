@@ -1038,7 +1038,8 @@ Where the hardware gives no answer, these rules apply:
   and all of my Game Boy Advance games for 1500 frames on x86-64.
 - **`tests/cpufuzz`:** random ARM and Thumb programs against mGBA.
 - **Hardware test ROMs:** all 28 pass (jsmolka's gba-tests, FuzzARM, NanoBoyAdvance's).
-- **mGBA test suite:** every scored category passes in full except Misc edge, at 6 of 12.
+- **mGBA test suite:** every scored category passes in full. Misc edge's expected cycle counts depend on
+  the compiler that built the suite; with devkitARM 20260221, which its current ones fit, it passes too.
 - **Game Boy test ROMs:** 213 of 236 screens match a SameBoy-based build. The rest are SameSuite's
   APU tests, which time the sound channels to a fraction of a CPU cycle.
 - **Game Boy pictures changed while a line is drawn:** compared with the photos of real screens in
