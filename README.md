@@ -1049,6 +1049,15 @@ Where the hardware gives no answer, these rules apply:
   passed don't now: eight `dmgpalette_during_m3` tests, which the photos above contradict, and
   `bgtiledata_spx08`, `spx09` and `spx0A` (`_1` and `_3`), which go by an older Color revision than
   the CPU CGB D followed here.
+- **Open questions on the Game Boy:** no test or photo I know of settles these.
+  - The sound of games that switch the Color's CPU speed several times with the screen on. Gambatte's
+    tests stop at two returns to normal speed, and 20 of the 71 for one return and then double speed
+    fail. A test with more returns, or a recording from a console, would settle it.
+  - Sprites that a DMA changes between a line's sprite scan and its drawing. One that has left the
+    line is skipped here; a real console may keep the row from the scan. A photo of a test that does
+    this would tell.
+  - Some original games run as a Color, whose sound changed when lines began to be drawn dot by dot.
+    A recording from a Color would tell which is right.
 - **Game Boy games:** all of my Game Boy and Game Boy Color games were started and compared with
   SameBoy: 99% and 97% of them match. The rest are not games (BIOS files, cheat cartridges), betas,
   and unlicensed carts that differ on the other cores too.
