@@ -109,6 +109,8 @@ include(CheckIPOSupported)
 check_ipo_supported(RESULT ipo)
 if(ipo)
 	set_property(TARGET arq_gba PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
+	# By itself: its size changes how the rest is inlined, which costs the recompiler's slow accesses.
+	set_source_files_properties(src/cpu/ops/backend.c PROPERTIES COMPILE_OPTIONS -fno-lto)
 endif()
 target_include_directories(arq_gba PUBLIC src)
 
