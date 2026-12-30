@@ -14,6 +14,7 @@
 #include "../arqulators/gb/gb.h"
 #include "dmg07.h"
 #include "link.h"
+#include "netpictures.h"
 #include "printer.h"
 #include "megaduck/laptop.h"
 #include "arq_gba-boot.h"
@@ -2059,12 +2060,27 @@ void libretroGbWidenState(const void* narrow, void* data) {
 	memcpy(to, from, players * (sizeof(s->pixels) + sizeof(s->shown)));
 }
 
+// Netplay's pictures of linked consoles, kept out of its states.
+static struct NetPictures netPictures;
+
+void libretroGbNetPicturesFree(void) {
+	netPicturesFree(&netPictures);
+}
+
+static void linkedPoint(uint32_t key[NET_PICTURES_KEY]) {
+	memset(key, 0, NET_PICTURES_KEY * sizeof(key[0]));
+	for (int i = 0; i < players; ++i) {
+		key[i * 2] = consoles[i].gb->frameCount;
+		key[i * 2 + 1] = consoles[i].gb->now;
+	}
+}
+
 // With the consoles of a link here, a state holds, in order:
 // - how far each console ran past the last frame;
 // - the adapter;
 // - each console's state, in its own fixed-size part;
 // - their pictures, since a frame ends partway through drawing one and a state loaded for a
-//   rollback has to carry on with it.
+//   rollback has to carry on with it (netplay's leave them out: netpictures.h).
 size_t libretroGbStateSize(void) {
 	if (players < 2) {
 		return stateSizeOne();
@@ -2104,7 +2120,14 @@ bool libretroGbSaveState(void* data, size_t size) {
 		saved = saveOne(at, s->stateSize);
 		at += s->stateSize;
 	}
-	for (int i = 0; i < players && saved; ++i) {
+	if (netplayStates && saved) {
+		size_t const picturesSize = players * (sizeof(s->pixels) + sizeof(s->shown));
+		memset(at, 0, picturesSize);
+		uint32_t key[NET_PICTURES_KEY];
+		linkedPoint(key);
+		at = (char*) netPicturesKeep(&netPictures, key, picturesSize);
+	}
+	for (int i = 0; i < players && saved && at; ++i) {
 		memcpy(at, consoles[i].pixels, sizeof(consoles[i].pixels));
 		at += sizeof(consoles[i].pixels);
 		memcpy(at, consoles[i].shown, sizeof(consoles[i].shown));
@@ -2140,7 +2163,12 @@ bool libretroGbLoadState(const void* data, size_t size) {
 		s->ahead = ahead[i];
 		at += s->stateSize;
 	}
-	for (int i = 0; i < players && loaded; ++i) {
+	if (netplayStates && loaded) {
+		uint32_t key[NET_PICTURES_KEY];
+		linkedPoint(key);
+		at = (const char*) netPicturesFind(&netPictures, key, players * (sizeof(s->pixels) + sizeof(s->shown)));
+	}
+	for (int i = 0; i < players && loaded && at; ++i) {
 		memcpy(consoles[i].pixels, at, sizeof(consoles[i].pixels));
 		at += sizeof(consoles[i].pixels);
 		memcpy(consoles[i].shown, at, sizeof(consoles[i].shown));

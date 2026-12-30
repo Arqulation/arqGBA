@@ -18,6 +18,7 @@
 #include "games.h"
 #include "savefiles.h"
 #include "migrate.h"
+#include "netpictures.h"
 #include "patch.h"
 #include "workers.h"
 
@@ -235,6 +236,7 @@ static struct {
 } airQueue[MAX_PLAYERS][AIR_QUEUE];
 static int airQueued[MAX_PLAYERS];
 static uint16_t gbaShown[MAX_PLAYERS][SCREEN_WIDTH * SCREEN_HEIGHT];
+static struct NetPictures gbaNetPictures;
 static uint16_t gbaTogetherFrame[SCREEN_WIDTH * 2 * SCREEN_HEIGHT * 2];
 static uint16_t gbaCorrected[MAX_PLAYERS][SCREEN_WIDTH * SCREEN_HEIGHT];
 
@@ -3930,6 +3932,8 @@ void retro_unload_game(void) {
 	correctedHd = NULL;
 	correctedHdSize = 0;
 	pictureRetiredFree();
+	netPicturesFree(&gbaNetPictures);
+	libretroGbNetPicturesFree();
 	pairFile = false;
 	secondFromFrontend = false;
 	secondPath[0] = '\0';
@@ -5634,6 +5638,15 @@ int joinedPlayer(void) {
 	return askClientIndex(&client) && client > 0 && client < MAX_PLAYERS ? (int) client : 1;
 }
 
+// When the consoles here stand: frames and time, for the pictures kept in netplay.
+static void linkedPoint(uint32_t key[NET_PICTURES_KEY]) {
+	memset(key, 0, NET_PICTURES_KEY * sizeof(key[0]));
+	for (int i = 0; i < playersHere; ++i) {
+		key[i * 2] = gbas[i]->video.frameCounter;
+		key[i * 2 + 1] = timingCurrentTime(gbas[i]);
+	}
+}
+
 static bool saveConsoles(void* data, size_t size) {
 	if (gameBoy) {
 		return libretroGbSaveState(data, size);
@@ -5662,7 +5675,18 @@ static bool saveConsoles(void* data, size_t size) {
 	for (int i = 0; i < playersHere; ++i) {
 		*at++ = cables[i].ready;
 	}
-	memcpy(at, gbaShown, playersHere * sizeof(gbaShown[0]));
+	size_t const shownSize = playersHere * sizeof(gbaShown[0]);
+	if (stateKeepsRenderer) {
+		memcpy(at, gbaShown, shownSize);
+	} else {
+		uint32_t key[NET_PICTURES_KEY];
+		linkedPoint(key);
+		uint8_t* const kept = netPicturesKeep(&gbaNetPictures, key, shownSize);
+		if (kept) {
+			memcpy(kept, gbaShown, shownSize);
+		}
+		memset(at, 0, shownSize);
+	}
 	return true;
 }
 
@@ -5727,7 +5751,17 @@ static bool loadConsoles(const void* data, size_t size) {
 		flags[offsetof(struct Transfer, answered)] = flags[offsetof(struct Transfer, answered)] != 0;
 		transfers[i].pending &= ((1 << playersHere) - 1) & ~(1 << i);
 	}
-	memcpy(gbaShown, at, playersHere * sizeof(gbaShown[0]));
+	size_t const shownSize = playersHere * sizeof(gbaShown[0]);
+	if (stateKeepsRenderer) {
+		memcpy(gbaShown, at, shownSize);
+	} else {
+		uint32_t key[NET_PICTURES_KEY];
+		linkedPoint(key);
+		const uint8_t* const kept = netPicturesFind(&gbaNetPictures, key, shownSize);
+		if (kept) {
+			memcpy(gbaShown, kept, shownSize);
+		}
+	}
 	return true;
 }
 
