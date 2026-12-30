@@ -71,7 +71,7 @@ struct Compiler {
 		int32_t offset;
 	} idleLoads[4];
 	int idleLoadCount;
-	int slowCount;
+	uint32_t slowCount;
 	uint8_t liveAfter[MAX_BLOCK_INSTS];
 	bool checkpoint[MAX_BLOCK_INSTS + 1];
 	int cur;
