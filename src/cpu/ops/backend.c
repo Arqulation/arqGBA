@@ -47,8 +47,10 @@ struct Compiler {
 	// restarts the prefetch buffer
 	union Op* last;
 	int lastKind;
-	// A condition that a jump right after it can take in
+	// A condition that a jump right after it can take in; the test joined with it, and which (testBefore)
 	union Op* skip;
+	union Op* tested;
+	int skipTest;
 	int checkKind;
 	bool checkRestarts;
 	// Written instead of memory past the end; the block is then compiled again elsewhere.
@@ -203,6 +205,33 @@ static uint8_t takePending(struct Compiler* c) {
 	return cycles;
 }
 
+enum {
+#define TEST(T, F, unused) TEST_##T##_##F,
+	TESTS(TEST, 0)
+#undef TEST
+	TEST_KINDS
+};
+
+// A test's form that skips on a condition; PEND_SKIP, BRANCH and its check follow it.
+static int testKind(int test, int condition) {
+	return OP_CMP_S_SKIP_EQ + condition * (OP_CMP_S_SKIP_NE - OP_CMP_S_SKIP_EQ) + test * (OP_CMP_RS_SKIP_EQ - OP_CMP_S_SKIP_EQ);
+}
+
+// The test just before this place that a condition's operation can join, 1 up, or 0.
+static int testBefore(const struct Compiler* c) {
+	static const uint16_t kinds[TEST_KINDS] = {
+#define TEST(T, F, unused) OP_##T##_##F,
+		TESTS(TEST, 0)
+#undef TEST
+	};
+	for (int i = 0; i < TEST_KINDS; ++i) {
+		if (follows(c, kinds[i])) {
+			return i + 1;
+		}
+	}
+	return 0;
+}
+
 // A jump to the block at a guest address: at first to what leaves for the run loop to link it.
 // The jump is one operation with what's just before it where it can be: the cycles outstanding, the
 // buffer stopped, or a condition.
@@ -233,6 +262,10 @@ static struct Link* linkTo(struct Compiler* c, uint32_t key) {
 		c->lastKind = OP_BRANCH_EQ + condition * (OP_BRANCH_NE - OP_BRANCH_EQ);
 		c->skip->run = opsTable[c->lastKind];
 		c->skip->b = (uint8_t) (1 + condition);
+		c->skip->a = (uint8_t) c->skipTest;
+		if (c->skipTest) {
+			c->tested->run = opsTable[testKind(c->skipTest - 1, condition) + 2];
+		}
 		c->skip->c = cycles;
 		link->site = (uint8_t*) c->skip;
 		c->skip = NULL;
@@ -776,12 +809,24 @@ static void emitOne(struct Compiler* c, const struct Inst* in, int index) {
 	union Op* skip;
 	c->skip = NULL;
 	if (pendingBytes(c, &bytes)) {
+		int const test = testBefore(c);
+		union Op* const tested = c->last;
 		skip = emit(c, condition + OP_PEND_SKIP_EQ - OP_SKIP_EQ);
+		if (test) {
+			tested->run = opsTable[testKind(test - 1, in->cond) + 1];
+		}
 		memcpy(&skip->a, &bytes.a, 4);
 	} else {
+		// (which can emit an operation)
 		uint8_t const cycles = takePending(c);
+		int const test = testBefore(c);
+		c->tested = test ? c->last : NULL;
+		c->skipTest = test;
 		skip = emit(c, condition);
 		skip->d = cycles;
+		if (test) {
+			c->tested->run = opsTable[testKind(test - 1, in->cond)];
+		}
 		c->skip = isTerminator(in) && !step ? skip : NULL;
 	}
 	bool const joinable = c->skip;
@@ -1032,6 +1077,9 @@ static void aimJump(union Op* op, const void* target) {
 			op->run = opsTable[(kind < OP_STOP_JUMP ? OP_PEND_JUMP : OP_STOP_JUMP) + check];
 			return;
 		}
+	}
+	if (op->b && op->a) {
+		op[-1].run = opsTable[testKind(op->a - 1, op->b - 1) + 2 + (check == 1)];
 	}
 	op->run = opsTable[op->b ? OP_BRANCH_EQ + (op->b - 1) * (OP_BRANCH_NE - OP_BRANCH_EQ) + (check == 1) : OP_JUMP + check];
 }

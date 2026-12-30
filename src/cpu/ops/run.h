@@ -52,6 +52,9 @@ enum { NO_TERM = INT16_MIN };
 #define CONDITIONS(X) \
 	X(EQ, !z) X(NE, z) X(CS, carry) X(CC, !carry) X(MI, (int32_t) n < 0) X(PL, (int32_t) n >= 0) X(VS, (int32_t) v < 0) X(VC, (int32_t) v >= 0) \
 	X(HI, carry && z) X(LS, !carry || !z) X(GE, (int32_t) (n ^ v) >= 0) X(LT, (int32_t) (n ^ v) < 0) X(GT, z && (int32_t) (n ^ v) >= 0) X(LE, !z || (int32_t) (n ^ v) < 0)
+// Operations a condition usually follows: each has forms for each condition that do the condition's
+// operation too, which stays after it.
+#define TESTS(X, ...) X(CMP, S, __VA_ARGS__) X(CMP, RS, __VA_ARGS__) X(SUB, S, __VA_ARGS__) X(ADD, S, __VA_ARGS__) X(TST, RS, __VA_ARGS__) X(TST, S, __VA_ARGS__) X(MOV, S, __VA_ARGS__)
 // In enum MemKind's order
 #define LOADS(X) X(LOAD32) X(LOAD16) X(LOAD8) X(LOADS8) X(LOADS16)
 #define STORES(X) X(STORE32) X(STORE16) X(STORE8)
@@ -74,6 +77,11 @@ enum {
 #define X(N, passes) OP_SKIP_##N, OP_PEND_SKIP_##N, OP_BRANCH_##N, OP_BRANCH_##N##_CHECK,
 	CONDITIONS(X)
 #undef X
+#define TEST(T, F, N) OP_##T##_##F##_SKIP_##N, OP_##T##_##F##_PEND_SKIP_##N, OP_##T##_##F##_BRANCH_##N, OP_##T##_##F##_BRANCH_##N##_CHECK,
+#define X(N, passes) TESTS(TEST, N)
+	CONDITIONS(X)
+#undef X
+#undef TEST
 	// Each load and store: a base and a constant, a base and a register, and an address worked out
 	// before it; then those for cartridge code with the prefetch buffer. Each has a second form that
 	// makes the check after it, still there after it, itself.
@@ -440,6 +448,11 @@ static RUNNER int opsRun(struct GBA* gba, const union Op* op, const void* const*
 #define X(N, passes) &&SKIP_##N, &&PEND_SKIP_##N, &&BRANCH_##N, &&BRANCH_##N##_CHECK,
 		CONDITIONS(X)
 #undef X
+#define TEST(T, F, N) &&T##_##F##_SKIP_##N, &&T##_##F##_PEND_SKIP_##N, &&T##_##F##_BRANCH_##N, &&T##_##F##_BRANCH_##N##_CHECK,
+#define X(N, passes) TESTS(TEST, N)
+		CONDITIONS(X)
+#undef X
+#undef TEST
 #define X(N) &&N##_AT_I, &&N##_AT_I_CHECK, &&N##_AT_R, &&N##_AT_R_CHECK, &&N##_AT_A, &&N##_AT_A_CHECK, \
 	&&N##_AT_IP, &&N##_AT_IP_CHECK, &&N##_AT_RP, &&N##_AT_RP_CHECK, &&N##_AT_AP, &&N##_AT_AP_CHECK,
 		LOADS(X)
@@ -530,13 +543,27 @@ static RUNNER int opsRun(struct GBA* gba, const union Op* op, const void* const*
 	// A condition that fails goes past what it's on. The fetch counts either way.
 	// PEND_SKIP counts the cycles outstanding first; BRANCH is a jump taken when the condition passes,
 	// which costs c more.
+#define SKIP(passes) cyc += op->d; if (passes) { NEXT(); } op = RELATIVE(op, op->rel); GO();
+#define PEND_SKIP(passes) PEND_BYTES(); if (passes) { NEXT(); } op = RELATIVE(op, op->rel); GO();
+#define BRANCH(passes) cyc += op->d; if (passes) { cyc += op->c; op = RELATIVE(op, op->rel); GO(); } NEXT();
+#define BRANCH_CHECK(passes) cyc += op->d; if (passes) { cyc += op->c; op = RELATIVE(op, op->rel); CHECK(); } NEXT();
+#define SECOND_S op->imm
+#define SECOND_RS r[op->c]
+#define DO_TEST(T, F) { uint32_t const x = r[op->b], y = SECOND_##F; DO_##T(1); } ++op;
+#define TEST(T, F, N, passes) \
+	T##_##F##_SKIP_##N: DO_TEST(T, F) SKIP(passes) \
+	T##_##F##_PEND_SKIP_##N: DO_TEST(T, F) PEND_SKIP(passes) \
+	T##_##F##_BRANCH_##N: DO_TEST(T, F) BRANCH(passes) \
+	T##_##F##_BRANCH_##N##_CHECK: DO_TEST(T, F) BRANCH_CHECK(passes)
 #define X(N, passes) \
-	SKIP_##N: cyc += op->d; if (passes) { NEXT(); } op = RELATIVE(op, op->rel); GO(); \
-	PEND_SKIP_##N: PEND_BYTES(); if (passes) { NEXT(); } op = RELATIVE(op, op->rel); GO(); \
-	BRANCH_##N: cyc += op->d; if (passes) { cyc += op->c; op = RELATIVE(op, op->rel); GO(); } NEXT(); \
-	BRANCH_##N##_CHECK: cyc += op->d; if (passes) { cyc += op->c; op = RELATIVE(op, op->rel); CHECK(); } NEXT();
+	SKIP_##N: SKIP(passes) \
+	PEND_SKIP_##N: PEND_SKIP(passes) \
+	BRANCH_##N: BRANCH(passes) \
+	BRANCH_##N##_CHECK: BRANCH_CHECK(passes) \
+	TESTS(TEST, N, passes)
 	CONDITIONS(X)
 #undef X
+#undef TEST
 
 	// Loads and stores. An access an event would fall inside goes to the exact CPU's access instead.
 	// P: in cartridge code with the prefetch buffer, whose data accesses to the cartridge stop it, and
