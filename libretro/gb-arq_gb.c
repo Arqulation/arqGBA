@@ -197,6 +197,7 @@ struct Console {
 	// The cheat codes in force. Loading the game again clears them, so they're reapplied.
 	char** codes;
 	size_t codeCount;
+	size_t codeRoom;
 	unsigned char rtcFile[HUC3_SIZE];
 	// The Clock Offset the MBC3 clock was moved by, and how much of a move back the clock couldn't
 	// make, at day 0; a move forwards makes that up first.
@@ -223,7 +224,7 @@ static void clearCodes(struct Console* c) {
 	}
 	free(c->codes);
 	c->codes = NULL;
-	c->codeCount = 0;
+	c->codeCount = c->codeRoom = 0;
 }
 
 // Layer Selection's layers shown (1 background, 2 sprites, 4 window) and Channel Selection's channels
@@ -1075,6 +1076,7 @@ bool libretroGbLoad(const void* rom, size_t size, const char* systemDirectory, e
 void libretroGbUnload(void) {
 	if (s->gb) {
 		gbJitDeinit(s->gb);
+		gbFreeCheats(s->gb);
 	}
 	if (s->cheatOn) {
 		gbCheatCartFree(&s->cheat);
@@ -1781,11 +1783,15 @@ void libretroGbSetCpuClock(unsigned quarters, bool loaded) {
 
 // Adds a code to the console's list. Returns false if there's no memory for it.
 static bool addCode(struct Console* c, const char* code, size_t length) {
-	char** const codes = realloc(c->codes, (c->codeCount + 1) * sizeof(*codes));
-	if (!codes) {
-		return false;
+	if (c->codeCount == c->codeRoom) {
+		size_t const room = c->codeRoom ? c->codeRoom * 2 : 16;
+		char** const codes = realloc(c->codes, room * sizeof(*codes));
+		if (!codes) {
+			return false;
+		}
+		c->codes = codes;
+		c->codeRoom = room;
 	}
-	c->codes = codes;
 	char* const copy = malloc(length + 1);
 	if (!copy) {
 		return false;

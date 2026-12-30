@@ -375,6 +375,8 @@ static void cableWrote(void* context);
 // codes are decoded again, in order, whenever one changes, because a master code changes how the
 // codes after it decode.
 static char** cheatCodes;
+// They changed since they were last applied: the next frame does it, once for all a frontend sets.
+static bool cheatCodesChanged;
 static size_t cheatCodeCount;
 static struct CheatSet cheats;
 // Whether the memory map given to the frontend is a Game Boy Color's, which has more work RAM.
@@ -2041,7 +2043,7 @@ static bool replayTopKept;
 // The Game Genie's save then names the cheats chosen for its code screen, a line each:
 // "Game Genie Code 1: " and the codes, as RetroArch's cheat database writes them.
 static const char genieMark[] = "Game Genie Code ";
-enum { GENIE_SLOTS = 3, GENIE_CODE = sizeof(((struct ChtCheat*) 0)->code) };
+enum { GENIE_SLOTS = 3, GENIE_CODE = 160 };
 static char genieKept[GENIE_SLOTS][GENIE_CODE];
 // Whether the cheat cartridge's save file is one arqGBA can't tell, which isn't written for the game
 // on top alone.
@@ -2143,7 +2145,8 @@ static void offerReplayGames(const char* path) {
 }
 
 // Game Genie Code 1-3: the Game Genie cheats RetroArch's cheat database has for the game on top.
-static struct ChtCheat genieCheats[RETRO_NUM_CORE_OPTION_VALUES_MAX - 2];
+// As many as an option can list, of those its save has room for
+static struct ChtCheat* genieCheats;
 static size_t genieCount;
 
 size_t genieCheatCount(void) {
@@ -2233,6 +2236,10 @@ static void showCheatProgress(void) {
 // The Game Genie with a game on top: its code options list the database's cheats for the game, and
 // take those its save names.
 static void offerGenieCheats(void) {
+	// The options name the last game's until they're set again
+	struct ChtCheat* const before = genieCheats;
+	size_t const countBefore = genieCount;
+	genieCheats = NULL;
 	genieCount = 0;
 	const char* system = NULL;
 	environment(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &system);
@@ -2241,7 +2248,18 @@ static void offerGenieCheats(void) {
 	if (gameGenieLoaded && *replayGamePath &&
 	    (chtDatabase(system, database, sizeof(database)) ||
 	     (cheatFetch && cheatFetch(replayGamePath, false, false, database, sizeof(database)) == CHEAT_FETCH_READY))) {
-		genieCount = chtCheats(database, false, replayGamePath, -1, NULL, chtGameGenieCode, genieCheats, COUNT(genieCheats), NULL, NULL);
+		size_t const found = chtCheats(database, false, replayGamePath, -1, NULL, chtGameGenieCode, &genieCheats, NULL, NULL);
+		for (size_t i = 0; i < found; ++i) {
+			if (genieCount < RETRO_NUM_CORE_OPTION_VALUES_MAX - 2 && strlen(genieCheats[i].code) < GENIE_CODE) {
+				struct ChtCheat const kept = genieCheats[i];
+				genieCheats[i] = genieCheats[genieCount];
+				genieCheats[genieCount++] = kept;
+			}
+		}
+		for (size_t i = genieCount; i < found; ++i) {
+			free(genieCheats[i].code);
+			free(genieCheats[i].written);
+		}
 	}
 	for (int i = 0; coreOptions && i < GENIE_SLOTS; ++i) {
 		struct retro_core_option_v2_definition* const definition = genieOptions[i];
@@ -2258,6 +2276,7 @@ static void offerGenieCheats(void) {
 	if (coreOptions) {
 		setOptions();
 	}
+	chtFree(before, countBefore);
 	for (int i = 0; i < GENIE_SLOTS; ++i) {
 		for (size_t k = 0; *genieKept[i] && k < genieCount; ++k) {
 			if (!strcmp(genieKept[i], genieCheats[k].code)) {
@@ -2361,6 +2380,31 @@ static bool arSameName(const uint8_t* a, const uint8_t* b, size_t size) {
 	return true;
 }
 
+// A cheat's GameShark codes, joined by +, their bytes in the order written: the first most of them into
+// codes. *n is how many there are; false if any isn't one.
+static bool sharkCodes(const char* text, uint8_t (*codes)[4], size_t most, size_t* n) {
+	*n = 0;
+	size_t length;
+	for (const char* at = text; *(at += strspn(at, "+")); at += length) {
+		length = strcspn(at, "+");
+		char code[9];
+		if (length != 8) {
+			return false;
+		}
+		memcpy(code, at, 8);
+		code[8] = '\0';
+		if (!chtGameSharkCode(code)) {
+			return false;
+		}
+		unsigned long const value = strtoul(code, NULL, 16);
+		for (int b = 0; *n < most && b < 4; ++b) {
+			codes[*n][b] = (uint8_t) (value >> (24 - 8 * b));
+		}
+		++*n;
+	}
+	return true;
+}
+
 // Returns how many cheats went in, or -1 when the list can't be read.
 static int arGbImport(uint8_t* flash, size_t size, const char* title, const struct ChtCheat* cheats, size_t count, size_t* already, size_t* left, size_t* unfit) {
 	*unfit = 0;
@@ -2390,21 +2434,14 @@ static int arGbImport(uint8_t* flash, size_t size, const char* title, const stru
 		id = most + 1;
 	}
 	int added = 0;
+	size_t const mostCodes = chtMostCodes(cheats, count, 8);
+	uint8_t(*const codes)[4] = malloc(mostCodes * sizeof(*codes));
+	if (!codes) {
+		return -1;
+	}
 	for (size_t i = 0; i < count; ++i) {
-		uint8_t codes[64][4];
-		size_t n = 0;
-		char copy[sizeof(cheats[i].code)];
-		snprintf(copy, sizeof(copy), "%s", cheats[i].code);
-		bool fits = true;
-		for (char* code = strtok(copy, "+"); code && fits; code = strtok(NULL, "+")) {
-			fits = n < COUNT(codes) && chtGameSharkCode(code);
-			for (int b = 0; fits && b < 4; ++b) {
-				unsigned value;
-				sscanf(&code[b * 2], "%2x", &value);
-				codes[n][b] = (uint8_t) value;
-			}
-			n += fits;
-		}
+		size_t n;
+		bool const fits = sharkCodes(cheats[i].code, codes, mostCodes, &n);
 		if (!fits || !n) {
 			*unfit += !fits;
 			continue;
@@ -2461,6 +2498,7 @@ static int arGbImport(uint8_t* flash, size_t size, const char* title, const stru
 		}
 		++added;
 	}
+	free(codes);
 	return added;
 }
 
@@ -2484,19 +2522,8 @@ static int arFirstImport(uint8_t* ram, size_t size, const struct ChtCheat* cheat
 	int added = 0;
 	for (size_t i = 0; i < count; ++i) {
 		uint8_t codes[AR_FIRST_SLOTS][4];
-		size_t n = 0;
-		char copy[sizeof(cheats[i].code)];
-		snprintf(copy, sizeof(copy), "%s", cheats[i].code);
-		bool fits = true;
-		for (char* code = strtok(copy, "+"); code && fits; code = strtok(NULL, "+")) {
-			fits = chtGameSharkCode(code);
-			for (int b = 0; fits && n < AR_FIRST_SLOTS && b < 4; ++b) {
-				unsigned value;
-				sscanf(&code[b * 2], "%2x", &value);
-				codes[n][b] = (uint8_t) value;
-			}
-			n += fits;
-		}
+		size_t n;
+		bool const fits = sharkCodes(cheats[i].code, codes, AR_FIRST_SLOTS, &n);
 		if (!fits || !n) {
 			*unfit += !fits;
 			continue;
@@ -2621,20 +2648,10 @@ static int xploderImport(uint8_t* flash, size_t size, const char* title, const s
 	int added = 0;
 	for (size_t i = 0; i < count; ++i) {
 		// Its codes, as the Xploder keeps them
-		uint8_t codes[XPLODER_CODES * 4];
-		size_t n = 0;
-		char copy[sizeof(cheats[i].code)];
-		snprintf(copy, sizeof(copy), "%s", cheats[i].code);
-		bool fits = true;
-		for (char* code = strtok(copy, "+"); code && fits; code = strtok(NULL, "+")) {
-			fits = n < XPLODER_CODES && chtGameSharkCode(code);
-			for (int b = 0; fits && b < 4; ++b) {
-				unsigned value;
-				sscanf(&code[b * 2], "%2x", &value);
-				codes[n * 4 + b] = (uint8_t) value;
-			}
-			n += fits;
-		}
+		uint8_t each[XPLODER_CODES][4];
+		uint8_t* const codes = each[0];
+		size_t n;
+		bool const fits = sharkCodes(cheats[i].code, each, XPLODER_CODES, &n) && n <= XPLODER_CODES;
 		if (!fits || !n) {
 			*unfit += !fits;
 			continue;
@@ -2908,21 +2925,25 @@ static int importTo(uint8_t* flash, size_t size, const char* title, const struct
 	return added;
 }
 
-size_t libretroCartridgeCheatNames(const char* folder, char (*names)[96], char (*codes)[160], unsigned char* states, size_t most, int* otherId,
-                                   int* gameId, size_t* unread) {
+size_t libretroCartridgeCheats(const char* folder, struct CartridgeCheat** list, int* otherId, int* gameId, size_t* unread) {
+	*list = NULL;
 	*otherId = *gameId = -1;
 	*unread = 0;
 	if (!cheatImportOn()) {
 		return 0;
 	}
-	static struct ChtCheat cheats[1024];
 	*gameId = replayGameId();
 	size_t rejected = 0;
+	struct ChtCheat* cheats;
 	size_t const count = chtCheats(folder, !gameBoy, replayGamePath, *gameId, otherId, gameBoy ? chtGameSharkCode : chtCodeBreakerPart,
-	                               cheats, most < COUNT(cheats) ? most : COUNT(cheats), &rejected, NULL);
+	                               &cheats, &rejected, NULL);
 	*unread = rejected;
+	struct CartridgeCheat* const out = count ? calloc(count, sizeof(*out)) : NULL;
+	if (!out) {
+		chtFree(cheats, count);
+		return 0;
+	}
 	// What an import would do with each, from one cheat at a time into a copy of the chip
-	memset(states, CART_CHEAT_IMPORT, count);
 	size_t size;
 	const uint8_t* const flash = gameBoy ? libretroGbActionReplayFlash(&size) : actionReplayFlash(&size);
 	uint8_t* const copy = flash && size ? malloc(size) : NULL;
@@ -2938,18 +2959,26 @@ size_t libretroCartridgeCheatNames(const char* folder, char (*names)[96], char (
 			if (added < 0) {
 				break;
 			}
-			states[i] = added ? CART_CHEAT_IMPORT : already ? CART_CHEAT_THERE : unfit ? CART_CHEAT_CANT : left ? CART_CHEAT_NO_ROOM : CART_CHEAT_SKIPPED;
+			out[i].state = added ? CART_CHEAT_IMPORT : already ? CART_CHEAT_THERE : unfit ? CART_CHEAT_CANT : left ? CART_CHEAT_NO_ROOM : CART_CHEAT_SKIPPED;
 		}
 		free(game);
 		free(copy);
 	}
 	for (size_t i = 0; i < count; ++i) {
-		memcpy(names[i], cheats[i].description, sizeof(cheats[i].description));
-		names[i][sizeof(cheats[i].description) - 1] = '\0';
-		memcpy(codes[i], cheats[i].written, sizeof(cheats[i].written));
-		codes[i][sizeof(cheats[i].written) - 1] = '\0';
+		memcpy(out[i].name, cheats[i].description, sizeof(out[i].name));
+		out[i].code = cheats[i].written;
+		cheats[i].written = NULL;
 	}
+	chtFree(cheats, count);
+	*list = out;
 	return count;
+}
+
+void libretroCartridgeCheatsFree(struct CartridgeCheat* list, size_t count) {
+	for (size_t i = 0; i < count; ++i) {
+		free(list[i].code);
+	}
+	free(list);
 }
 
 static void importCheats(void) {
@@ -2977,13 +3006,13 @@ static void importCheats(void) {
 		}
 	}
 	importWaiting = false;
-	static struct ChtCheat cheats[1024];
+	struct ChtCheat* cheats;
 	int otherId = -1;
 	int const gameId = replayGameId();
 	size_t rejected = 0;
 	size_t zeroed = 0;
 	size_t const count = chtCheats(database, !gameBoy, replayGamePath, gameId, &otherId, gameBoy ? chtGameSharkCode : chtCodeBreakerPart,
-	                               cheats, COUNT(cheats), &rejected, &zeroed);
+	                               &cheats, &rejected, &zeroed);
 	char title[256];
 	replayTitle(title, sizeof(title));
 	char message[400];
@@ -3005,6 +3034,7 @@ static void importCheats(void) {
 	size_t unfit = 0;
 	const char* const cartridge = cartridgeName();
 	int const added = importTo(flash, size, title, cheats, count, &already, &left, &unfit);
+	chtFree(cheats, count);
 	if (added == -3) {
 		snprintf(message, sizeof(message), "%s: its list has no master code for %.150s, so its codes can't run", cartridge, title);
 		notify(message, 300);
@@ -3915,6 +3945,7 @@ void retro_unload_game(void) {
 	netplayClient = -1;
 	updateRumble(false);
 	cheatsClear(&cheats, NULL);
+	cheatCodesChanged = false;
 	for (size_t i = 0; i < cheatCodeCount; ++i) {
 		free(cheatCodes[i]);
 	}
@@ -5476,7 +5507,12 @@ static void showReplayHint(void) {
 	logMessage(RETRO_LOG_INFO, message);
 }
 
+static void applyCheatCodes(void);
+
 void retro_run(void) {
+	if (cheatCodesChanged) {
+		applyCheatCodes();
+	}
 	showOptionsForNetplay();
 	watchSessionEnd();
 	if (sessionSaveDue) {
@@ -5887,6 +5923,7 @@ bool retro_unserialize(const void* data, size_t size) {
 // Cheats, and the memory the frontend sees.
 
 static void applyCheatCodes(void) {
+	cheatCodesChanged = false;
 	if (gameBoy) {
 		if (!libretroGbSetCheats((const char* const*) cheatCodes, cheatCodeCount)) {
 			logMessage(RETRO_LOG_WARN, "arqGBA: a cheat code is neither Game Genie nor GameShark");
@@ -5912,7 +5949,7 @@ void retro_cheat_reset(void) {
 	free(cheatCodes);
 	cheatCodes = NULL;
 	cheatCodeCount = 0;
-	applyCheatCodes();
+	cheatCodesChanged = true;
 }
 
 void retro_cheat_set(unsigned index, bool enabled, const char* code) {
@@ -5927,7 +5964,7 @@ void retro_cheat_set(unsigned index, bool enabled, const char* code) {
 	}
 	free(cheatCodes[index]);
 	cheatCodes[index] = enabled && code ? strdup(code) : NULL;
-	applyCheatCodes();
+	cheatCodesChanged = true;
 }
 
 unsigned retro_get_region(void) {
