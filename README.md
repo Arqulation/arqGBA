@@ -407,7 +407,7 @@ Select on a controller without one):
 | Y | Show the frame rate |
 | B | Screenshot, as many RetroArch setups have it |
 
-Controls' Quit Twice and Quit Hold change how Quit works. The game still gets a quick Hotkey + Start,
+Controls' Double-Press to Quit and Hold to Quit change how Quit works. The game still gets a quick Hotkey + Start,
 for games that use Select + Start.
 
 For anyone used to RetroArch without a hotkey button, Controls > Controller's Hotkey can be None
