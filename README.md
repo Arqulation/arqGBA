@@ -1108,7 +1108,8 @@ observe runs after it. For one it can observe, a cycle-exact stepping CPU (`src/
 that single instruction.
 
 **Block interpreter.** The recompiler with another backend: the same blocks, cycle counts, links and
-idle loops, compiled to 16-byte operations that one C function runs (`src/cpu/ops/`).
+idle loops, compiled to 16-byte operations that one C function runs (`src/cpu/ops/`). An operation can
+take in the ones usually after it: the check for events, a condition, a jump.
 
 **Fewer events.** On a small core an event costs far more than its own work, because handling it
 pushes the game out of the instruction cache. Sound-timer overflows that only feed a FIFO or tick a
