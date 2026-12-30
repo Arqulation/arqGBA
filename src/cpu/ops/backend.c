@@ -46,6 +46,9 @@ struct Compiler {
 	// The operation just emitted; its form that makes the check after it too, or 0, and whether that
 	// restarts the prefetch buffer
 	union Op* last;
+	int lastKind;
+	// A condition that a jump right after it can take in
+	union Op* skip;
 	int checkKind;
 	bool checkRestarts;
 	// Written instead of memory past the end; the block is then compiled again elsewhere.
@@ -108,6 +111,7 @@ static union Op* emit(struct Compiler* c, int kind) {
 	op->run = opsTable[kind];
 	bool const access = kind >= OP_LOAD32_I && kind <= OP_STORE8_AP;
 	c->last = op;
+	c->lastKind = kind;
 	c->checkKind = access || (kind >= OP_MUL && kind <= OP_MLA_S) ? kind + 1 : 0;
 	c->checkRestarts = access && (kind - OP_LOAD32_I) % (OP_LOAD16_I - OP_LOAD32_I) >= ADDRESS_ROM_CODE;
 	return op;
@@ -137,10 +141,47 @@ static int16_t term(int value) {
 	return value == NONE ? NO_TERM : (int16_t) value;
 }
 
+static bool isByte(int value) {
+	return value == (int8_t) value;
+}
+
+// Whether the cycles outstanding have all four terms, or only those that set the buffer's base from the
+// time.
+static bool pendingAll(const struct Compiler* c) {
+	return c->pendB != NONE && c->pendC != NONE && c->pendD != NONE;
+}
+
+static bool pendingSet(const struct Compiler* c) {
+	return c->pendB == NONE && c->pendC != NONE && c->pendD == NONE;
+}
+
+// Whether the last operation, just before this place, is of a kind.
+static bool follows(const struct Compiler* c, int kind) {
+	return c->last && c->lastKind == kind && (const uint8_t*) (c->last + 1) == c->p;
+}
+
+// Puts the cycles outstanding in an operation's bytes a to d, if they are all there and fit.
+static bool pendingBytes(struct Compiler* c, union Op* op) {
+	if (!pendingAll(c) || !isByte(c->pending) || !isByte(c->pendB) || !isByte(c->pendC) || !isByte(c->pendD)) {
+		return false;
+	}
+	op->a = (uint8_t) c->pending;
+	op->b = (uint8_t) c->pendB;
+	op->c = (uint8_t) c->pendC;
+	op->d = (uint8_t) c->pendD;
+	resetPending(c);
+	return true;
+}
+
 // Counts the cycles outstanding.
 static void flushPending(struct Compiler* c) {
-	if (!pendingScalar(c)) {
-		union Op* const op = emit(c, OP_PEND);
+	if (pendingSet(c) && follows(c, OP_STOP)) {
+		c->last->run = opsTable[OP_STOP_SET];
+		c->last->low = (int16_t) c->pending;
+		c->last->high = (int16_t) c->pendC;
+		c->lastKind = OP_STOP_SET;
+	} else if (!pendingScalar(c)) {
+		union Op* const op = emit(c, pendingAll(c) ? OP_PEND_ALL : pendingSet(c) ? OP_PEND_SET : OP_PEND);
 		op->terms[0] = (int16_t) c->pending;
 		op->terms[1] = term(c->pendB);
 		op->terms[2] = term(c->pendC);
@@ -163,13 +204,41 @@ static uint8_t takePending(struct Compiler* c) {
 }
 
 // A jump to the block at a guest address: at first to what leaves for the run loop to link it.
+// The jump is one operation with what's just before it where it can be: the cycles outstanding, the
+// buffer stopped, or a condition.
 static struct Link* linkTo(struct Compiler* c, uint32_t key) {
-	uint8_t const cycles = takePending(c);
 	struct Link* const link = &c->links[c->linkCount++];
 	memset(link, 0, sizeof(*link));
-	link->site = c->p;
 	link->targetKey = key;
 	link->from = c->block;
+	if (follows(c, OP_STOP) && pendingSet(c) && isByte(c->pending) && isByte(c->pendC)) {
+		c->last->run = opsTable[OP_STOP_JUMP];
+		c->last->a = (uint8_t) c->pending;
+		c->last->d = (uint8_t) c->pendC;
+		c->lastKind = OP_STOP_JUMP;
+		link->site = (uint8_t*) c->last;
+		resetPending(c);
+		return link;
+	}
+	union Op bytes;
+	if (pendingBytes(c, &bytes)) {
+		link->site = c->p;
+		memcpy(&emit(c, OP_PEND_JUMP)->a, &bytes.a, 4);
+		return link;
+	}
+	uint8_t const cycles = takePending(c);
+	if (c->skip && c->last == c->skip && follows(c, c->lastKind)) {
+		// (a jump's b: 0, or 1 and its condition)
+		int const condition = (c->lastKind - OP_SKIP_EQ) / (OP_SKIP_NE - OP_SKIP_EQ);
+		c->lastKind = OP_BRANCH_EQ + condition * (OP_BRANCH_NE - OP_BRANCH_EQ);
+		c->skip->run = opsTable[c->lastKind];
+		c->skip->b = (uint8_t) (1 + condition);
+		c->skip->c = cycles;
+		link->site = (uint8_t*) c->skip;
+		c->skip = NULL;
+		return link;
+	}
+	link->site = c->p;
 	emit(c, OP_JUMP)->d = cycles;
 	return link;
 }
@@ -342,7 +411,7 @@ static void emitAlu(struct Compiler* c, const struct Inst* in) {
 	if (isTest(op) && !flags) {
 		// Nothing it does is seen
 	} else if (op == ALU_MOV && plainShift && o->type != SHIFT_ROR && (o->type != SHIFT_LSL || o->amount)) {
-		static const uint8_t kinds[3][2] = { { OP_MOV_LSL, OP_MOV_LSL_S }, { OP_MOV_LSR, OP_MOV_LSR_S }, { OP_MOV_ASR, OP_MOV_ASR_S } };
+		static const uint16_t kinds[3][2] = { { OP_MOV_LSL, OP_MOV_LSL_S }, { OP_MOV_LSR, OP_MOV_LSR_S }, { OP_MOV_ASR, OP_MOV_ASR_S } };
 		union Op* const to = emit(c, kinds[o->type][flags]);
 		to->a = in->rd;
 		to->b = o->rm;
@@ -583,6 +652,7 @@ static void emitBlockTransfer(struct Compiler* c, const struct Inst* in) {
 	if (fast) {
 		done->data[0] = (uint32_t) distance(fast, c->p);
 		c->last = fast;
+		c->lastKind = OP_TRANSFER;
 		c->checkKind = OP_TRANSFER_CHECK;
 	}
 	if (toPc) {
@@ -701,13 +771,28 @@ static void emitOne(struct Compiler* c, const struct Inst* in, int index) {
 		}
 		return;
 	}
-	uint8_t const cycles = takePending(c);
-	union Op* const skip = emit(c, OP_SKIP_EQ + in->cond);
-	skip->d = cycles;
+	int const condition = OP_SKIP_EQ + in->cond * (OP_SKIP_NE - OP_SKIP_EQ);
+	union Op bytes;
+	union Op* skip;
+	c->skip = NULL;
+	if (pendingBytes(c, &bytes)) {
+		skip = emit(c, condition + OP_PEND_SKIP_EQ - OP_SKIP_EQ);
+		memcpy(&skip->a, &bytes.a, 4);
+	} else {
+		uint8_t const cycles = takePending(c);
+		skip = emit(c, condition);
+		skip->d = cycles;
+		c->skip = isTerminator(in) && !step ? skip : NULL;
+	}
+	bool const joinable = c->skip;
 	emitBody(c, in, index);
+	bool const joined = joinable && !c->skip;
+	c->skip = NULL;
 	if (isTerminator(in) || step) {
 		// When skipped, it costs its fetch and the block continues past it.
-		skip->rel = distance(skip, c->p);
+		if (!joined) {
+			skip->rel = distance(skip, c->p);
+		}
 		resetPending(c);
 		if (step) {
 			pendFetch(c);
@@ -941,7 +1026,14 @@ static bool compileInStretch(struct Jit* jit, struct Block* block, struct Inst* 
 static void aimJump(union Op* op, const void* target) {
 	op->rel = distance(op, target);
 	const void* const to = ((const union Op*) target)->run;
-	op->run = opsTable[to == opsTable[OP_CHECK] ? OP_JUMP_CHECK : to == opsTable[OP_CHECK_R] ? OP_JUMP_CHECK_R : OP_JUMP];
+	int const check = to == opsTable[OP_CHECK] ? 1 : to == opsTable[OP_CHECK_R] ? 2 : 0;
+	for (int kind = OP_PEND_JUMP; kind <= OP_STOP_JUMP_CHECK_R; ++kind) {
+		if (op->run == opsTable[kind]) {
+			op->run = opsTable[(kind < OP_STOP_JUMP ? OP_PEND_JUMP : OP_STOP_JUMP) + check];
+			return;
+		}
+	}
+	op->run = opsTable[op->b ? OP_BRANCH_EQ + (op->b - 1) * (OP_BRANCH_NE - OP_BRANCH_EQ) + (check == 1) : OP_JUMP + check];
 }
 
 static void backendPatchJump(uint8_t* site, const void* target) {

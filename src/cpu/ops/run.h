@@ -24,13 +24,17 @@ union Op {
 						uint8_t cyc;
 						int8_t miss;
 					};
+					struct {
+						int16_t low, high;
+					};
 				};
 			};
 			// A check's
 			uint16_t total;
 			// A field of struct GBA near its start
 			uint16_t field;
-			// The four terms of the cycles outstanding (jit-compile.h)
+			// The four terms of the cycles outstanding (jit-compile.h); signed bytes in a to d where
+			// they are part of another operation
 			int16_t terms[4];
 		};
 	};
@@ -52,8 +56,8 @@ enum { NO_TERM = INT16_MIN };
 #define LOADS(X) X(LOAD32) X(LOAD16) X(LOAD8) X(LOADS8) X(LOADS16)
 #define STORES(X) X(STORE32) X(STORE16) X(STORE8)
 #define OTHERS(X) \
-	X(MISS) X(WAIT) X(PEND) X(CHECK) X(CHECK_R) X(CHECK_HEAD) X(CHECK_HEAD_R) X(RESTART) X(STOP) X(CLEAR) X(LITERAL) X(MISSED) \
-	X(SET) X(FIELD) X(CARRY) X(M_SET) X(M_REG) X(VALUE) X(JUMP) X(JUMP_CHECK) X(JUMP_CHECK_R) \
+	X(MISS) X(WAIT) X(PEND) X(PEND_ALL) X(PEND_SET) X(CHECK) X(CHECK_R) X(CHECK_HEAD) X(CHECK_HEAD_R) X(RESTART) X(STOP) X(CLEAR) X(LITERAL) X(MISSED) \
+	X(SET) X(FIELD) X(CARRY) X(M_SET) X(M_REG) X(VALUE) X(JUMP) X(JUMP_CHECK) X(JUMP_CHECK_R) X(PEND_JUMP) X(PEND_JUMP_CHECK) X(PEND_JUMP_CHECK_R) X(STOP_JUMP) X(STOP_JUMP_CHECK) X(STOP_JUMP_CHECK_R) X(STOP_SET) \
 	X(LSL) X(LSR) X(ASR) X(ROR) X(RRX) X(LSL_C) X(LSR_C) X(ASR_C) X(ROR_C) X(RRX_C) X(BY_REG) X(BY_REG_C) \
 	X(MOV_LSL) X(MOV_LSR) X(MOV_ASR) X(MOV_LSL_S) X(MOV_LSR_S) X(MOV_ASR_S) X(ADD_LSL) \
 	X(PATCH_IMM) X(PATCH_IMM_C) X(PATCH_LSL) X(PATCH_LSL_C) X(PATCH_OFFSET) \
@@ -67,7 +71,7 @@ enum {
 #define X(N) OP_##N, OP_##N##_S, OP_##N##_R, OP_##N##_RS, OP_##N##_M, OP_##N##_MS,
 	ALU_OPS(X)
 #undef X
-#define X(N, passes) OP_SKIP_##N,
+#define X(N, passes) OP_SKIP_##N, OP_PEND_SKIP_##N, OP_BRANCH_##N, OP_BRANCH_##N##_CHECK,
 	CONDITIONS(X)
 #undef X
 	// Each load and store: a base and a constant, a base and a register, and an address worked out
@@ -433,7 +437,7 @@ static RUNNER int opsRun(struct GBA* gba, const union Op* op, const void* const*
 #define X(N) &&N##_I, &&N##_IS, &&N##_R, &&N##_RS, &&N##_M, &&N##_MS,
 		ALU_OPS(X)
 #undef X
-#define X(N, passes) &&SKIP_##N,
+#define X(N, passes) &&SKIP_##N, &&PEND_SKIP_##N, &&BRANCH_##N, &&BRANCH_##N##_CHECK,
 		CONDITIONS(X)
 #undef X
 #define X(N) &&N##_AT_I, &&N##_AT_I_CHECK, &&N##_AT_R, &&N##_AT_R_CHECK, &&N##_AT_A, &&N##_AT_A_CHECK, \
@@ -470,6 +474,22 @@ static RUNNER int opsRun(struct GBA* gba, const union Op* op, const void* const*
 #define CHECK() if (RARE(cyc + (int32_t) op->total >= 0)) { op = RELATIVE(op, op->rel); GO(); }
 	// The fetch after one that may have stopped the buffer restarts it.
 #define RESTART() (cpu->fetchSeq = true, cpu->prefetching = true)
+	// The cycles outstanding, with all four terms
+#define PEND_ALL(T, B, C, D) do { \
+		int32_t const base = gba->jitBase; \
+		int32_t const fromTime = cyc + (C); \
+		int32_t const fromBase = base + (D); \
+		int32_t const time = cyc + (T); \
+		int32_t const ready = base + (B); \
+		cyc = time > ready ? time : ready; \
+		gba->jitBase = fromTime > fromBase ? fromTime : fromBase; \
+	} while (0)
+#define PEND_BYTES() PEND_ALL((int8_t) op->a, (int8_t) op->b, (int8_t) op->c, (int8_t) op->d)
+	// and with the prefetch buffer's base set from the time alone
+#define PEND_SET(T, C) do { gba->jitBase = cyc + (C); cyc += (T); } while (0)
+	// Data or a refill from the cartridge stops the prefetch buffer: one cycle more if a read is
+	// about to finish. DUTY is the duty cycle, WORDS whether it reads words.
+#define STOP(DUTY, WORDS) do { uint32_t const lead = (uint32_t) cyc - (uint32_t) gba->jitBase; if (lead <= 127) { cyc += gba->jitStopPenalty[WORDS][DUTY][lead]; } } while (0)
 	// The next operation, which is a check, made here
 #define NEXT_CHECK() do { ++op; CHECK(); NEXT(); } while (0)
 #define NEXT_CHECK_R() do { ++op; CHECK(); RESTART(); NEXT(); } while (0)
@@ -508,7 +528,13 @@ static RUNNER int opsRun(struct GBA* gba, const union Op* op, const void* const*
 #undef X
 
 	// A condition that fails goes past what it's on. The fetch counts either way.
-#define X(N, passes) SKIP_##N: cyc += op->d; if (passes) { NEXT(); } op = RELATIVE(op, op->rel); GO();
+	// PEND_SKIP counts the cycles outstanding first; BRANCH is a jump taken when the condition passes,
+	// which costs c more.
+#define X(N, passes) \
+	SKIP_##N: cyc += op->d; if (passes) { NEXT(); } op = RELATIVE(op, op->rel); GO(); \
+	PEND_SKIP_##N: PEND_BYTES(); if (passes) { NEXT(); } op = RELATIVE(op, op->rel); GO(); \
+	BRANCH_##N: cyc += op->d; if (passes) { cyc += op->c; op = RELATIVE(op, op->rel); GO(); } NEXT(); \
+	BRANCH_##N##_CHECK: cyc += op->d; if (passes) { cyc += op->c; op = RELATIVE(op, op->rel); CHECK(); } NEXT();
 	CONDITIONS(X)
 #undef X
 
@@ -621,6 +647,12 @@ DO_MISS:
 DO_WAIT:
 	cyc += op->rel;
 	NEXT();
+DO_PEND_ALL:
+	PEND_ALL(op->terms[0], op->terms[1], op->terms[2], op->terms[3]);
+	NEXT();
+DO_PEND_SET:
+	PEND_SET(op->terms[0], op->terms[2]);
+	NEXT();
 DO_PEND: {
 	int32_t const base = gba->jitBase;
 	int32_t const t = cyc;
@@ -663,11 +695,12 @@ DO_HEAD:
 DO_RESTART:
 	RESTART();
 	NEXT();
-	// Data or a refill from the cartridge stops the prefetch buffer: one cycle more if a read is
-	// about to finish. b is the duty cycle, c whether it reads words.
-#define STOP() do { uint32_t const lead = (uint32_t) cyc - (uint32_t) gba->jitBase; if (lead <= 127) { cyc += gba->jitStopPenalty[op->c][op->b][lead]; } } while (0)
 DO_STOP:
-	STOP();
+	STOP(op->b, op->c);
+	NEXT();
+DO_STOP_SET:
+	STOP(op->b, op->c);
+	PEND_SET(op->low, op->high);
 	NEXT();
 DO_CLEAR:
 	cpu->fetchSeq = false;
@@ -675,7 +708,7 @@ DO_CLEAR:
 	NEXT();
 DO_LITERAL:
 	r[op->a] = op->imm;
-	STOP();
+	STOP(op->b, op->c);
 	NEXT();
 DO_MISSED:
 	MISSED();
@@ -700,22 +733,15 @@ DO_M_REG:
 DO_VALUE:
 	value = op->imm;
 	NEXT();
-DO_JUMP:
-	cyc += op->d;
-	op = RELATIVE(op, op->rel);
-	GO();
-	// To a check
-DO_JUMP_CHECK:
-	cyc += op->d;
-	op = RELATIVE(op, op->rel);
-	CHECK();
-	NEXT();
-DO_JUMP_CHECK_R:
-	cyc += op->d;
-	op = RELATIVE(op, op->rel);
-	CHECK();
-	RESTART();
-	NEXT();
+	// Jumps: as they are, to a check, and to one that restarts the prefetch buffer. PEND_JUMP counts the
+	// cycles outstanding first; STOP_JUMP stops the buffer and sets its base (a and d: PEND_SET's).
+#define JUMPS(N, FIRST) \
+	DO_##N: FIRST; op = RELATIVE(op, op->rel); GO(); \
+	DO_##N##_CHECK: FIRST; op = RELATIVE(op, op->rel); CHECK(); NEXT(); \
+	DO_##N##_CHECK_R: FIRST; op = RELATIVE(op, op->rel); CHECK(); RESTART(); NEXT();
+	JUMPS(JUMP, cyc += op->d)
+	JUMPS(PEND_JUMP, PEND_BYTES())
+	JUMPS(STOP_JUMP, STOP(op->b, op->c); PEND_SET((int8_t) op->a, (int8_t) op->d))
 
 	// Shifts by a constant, 1 to 32 but for LSL and ROR (1 to 31), and with the carry they leave.
 #define SHIFTED(TO, COMPUTE) { uint32_t const x = r[op->b]; uint32_t const by = op->c; (void) by; TO = COMPUTE; } NEXT();
