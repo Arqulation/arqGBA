@@ -35,13 +35,13 @@ static void callAbs(struct Emitter* e, const void* fn) {
 }
 
 // Points the branch at site somewhere else. This is how blocks are linked and unlinked.
-void backendPatchJump(uint8_t* site, const void* target) {
+static void backendPatchJump(uint8_t* site, const void* target) {
 	patchRel32(site, target);
 }
 
 // Turns a cartridge block's idle loop head check on or off: its first instruction jumps to the check
 // or does nothing.
-void backendIdleHead(struct Block* block, bool on) {
+static void backendIdleHead(struct Block* block, bool on) {
 	static const uint8_t nop5[5] = { 0x0F, 0x1F, 0x44, 0x00, 0x00 };
 	if (on) {
 		block->headSite[0] = 0xE9;
@@ -842,7 +842,7 @@ static uint8_t* emitMemRoutine(struct Jit* jit, struct Emitter* e, int kind, boo
 
 // Emits everything shared: the entry and exit, the dispatchers, and the memory and shift routines.
 // They are emitted once and sit before the first block.
-bool backendInit(struct Jit* jit) {
+static bool backendInit(struct Jit* jit) {
 	struct Emitter e = { .start = jit->codeNext, .p = jit->codeNext, .end = jit->codeEnd };
 	jit->spillRoutine = e.p;
 	emitSpill(&e);
@@ -2862,3 +2862,12 @@ static bool compileInStretch(struct Jit* jit, struct Block* block, struct Inst* 
 	jit->coldNext = e->p;
 	return true;
 }
+
+const struct JitBackend jitNativeBackend = {
+	.init = backendInit,
+	.compile = backendCompile,
+	.patchJump = backendPatchJump,
+	.idleHead = backendIdleHead,
+	.reset = backendReset,
+	.coldSide = backendColdSide,
+};

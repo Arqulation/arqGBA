@@ -88,10 +88,14 @@ int main(void) { return 0; }" ARQ_GBA_THUMB2)
 		add_compile_options($<$<COMPILE_LANGUAGE:C>:-mthumb>)
 	endif()
 endif()
-if(ARQ_GBA_JIT AND BACKEND)
-	list(APPEND CORE_SOURCES src/cpu/jit.c ${BACKEND})
+if(ARQ_GBA_JIT)
+	list(APPEND CORE_SOURCES src/cpu/jit.c src/cpu/ops/backend.c ${BACKEND})
+	if(NOT BACKEND)
+		message(STATUS "No recompiler for this CPU: the block interpreter runs games")
+		add_compile_definitions(ARQ_GBA_NO_NATIVE)
+	endif()
 else()
-	message(STATUS "No recompiler: every instruction runs on the exact CPU")
+	message(STATUS "No recompiler or block interpreter: every instruction runs on the exact CPU")
 	list(APPEND CORE_SOURCES src/cpu/nojit.c)
 endif()
 
@@ -124,6 +128,10 @@ target_link_libraries(gbcmp arqulators-gb ${CMAKE_DL_LIBS} m)
 # The table-driven CPU against the exact one, an instruction at a time
 add_executable(leancmp EXCLUDE_FROM_ALL tests/leancmp.c)
 target_link_libraries(leancmp arq_gba m pthread ZLIB::ZLIB)
+
+# The recompiler, the block interpreter and the interpreter against each other, a frame at a time
+add_executable(corecmp EXCLUDE_FROM_ALL tests/corecmp.c)
+target_link_libraries(corecmp arq_gba m pthread ZLIB::ZLIB)
 
 # Loading a state keeps the code compiled from RAM, but that of the words the state holds differently
 if(ARQ_GBA_JIT AND BACKEND)

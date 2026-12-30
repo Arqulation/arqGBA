@@ -1437,7 +1437,7 @@ static void applyCpuClock(bool loaded) {
 	libretroGbSetRecompiler(!interpreter);
 	for (int i = 0; !gameBoy && i < playersHere; ++i) {
 		gbaSetOverclock(gbas[i], clockNow());
-		gbaSetInterpreter(gbas[i], interpreter);
+		gbaSetCpuCore(gbas[i], interpreter ? CPU_INTERPRETER : CPU_RECOMPILER);
 	}
 }
 
