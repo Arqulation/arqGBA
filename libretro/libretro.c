@@ -1577,6 +1577,9 @@ static void attachPorts(void) {
 static void setAdvanceOffsets(void) {
 	static const int32_t behind[MAX_PLAYERS] = { 0, GBA_FRAME_CYCLES / 2, GBA_FRAME_CYCLES / 4, GBA_FRAME_CYCLES * 3 / 4 };
 	memcpy(gbaAhead, behind, sizeof(gbaAhead));
+	memset(gbaShown, 0, sizeof(gbaShown));
+	// No transfer is under way; one left from the game before isn't this one's
+	memset(transfers, 0, sizeof(transfers));
 }
 
 static bool startOtherAdvances(int count, const void* const data[], const size_t sizes[]) {
@@ -5560,7 +5563,9 @@ void retro_run(void) {
 	// One Frame Late shows the frame before, so its lines are still drawn.
 	videoSetDrawSkipped(frameSkipped && threadedVideo != THREADED_LATE);
 	if (gameBoy) {
-		libretroGbSetDrawn(!frameSkipped && !rerunning());
+		// A linked console's frame can end partway through a picture, which the frames run ahead or
+		// again are part of then: they are drawn too.
+		libretroGbSetDrawn(!frameSkipped && (!rerunning() || togetherRunning()));
 	}
 	// A new LCD Scale, which in RetroArch fits the room told (readOptions holds a larger one back).
 	if (gridAnnounce) {
@@ -5637,6 +5642,9 @@ int joinedPlayer(void) {
 	}
 	return askClientIndex(&client) && client > 0 && client < MAX_PLAYERS ? (int) client : 1;
 }
+
+// The furthest past a frame's end a state's console may stand.
+enum { AHEAD_MOST = 64 * GBA_FRAME_CYCLES };
 
 // When the consoles here stand: frames and time, for the pictures kept in netplay.
 static void linkedPoint(uint32_t key[NET_PICTURES_KEY]) {
@@ -5734,8 +5742,9 @@ static bool loadConsoles(const void* data, size_t size) {
 			return false;
 		}
 		at += gbaStateSize();
-		// A console stops a few cycles past a frame's end, and runs on from there (runAdvances).
-		if (ahead[i] < 0 || ahead[i] >= GBA_FRAME_CYCLES) {
+		// A console stops past a frame's end, and runs on from there (runAdvances): mostly by a few
+		// cycles, but a racing game's by more than a frame. AHEAD_MOST only keeps out a broken state's.
+		if (ahead[i] < 0 || ahead[i] > AHEAD_MOST) {
 			ahead[i] = 0;
 		}
 	}
