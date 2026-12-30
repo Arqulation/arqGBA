@@ -53,12 +53,12 @@ enum { NO_TERM = INT16_MIN };
 #define STORES(X) X(STORE32) X(STORE16) X(STORE8)
 #define OTHERS(X) \
 	X(MISS) X(WAIT) X(PEND) X(CHECK) X(CHECK_R) X(CHECK_HEAD) X(CHECK_HEAD_R) X(RESTART) X(STOP) X(CLEAR) X(LITERAL) X(MISSED) \
-	X(SET) X(FIELD) X(CARRY) X(M_SET) X(M_REG) X(VALUE) X(JUMP) \
+	X(SET) X(FIELD) X(CARRY) X(M_SET) X(M_REG) X(VALUE) X(JUMP) X(JUMP_CHECK) X(JUMP_CHECK_R) \
 	X(LSL) X(LSR) X(ASR) X(ROR) X(RRX) X(LSL_C) X(LSR_C) X(ASR_C) X(ROR_C) X(RRX_C) X(BY_REG) X(BY_REG_C) \
 	X(MOV_LSL) X(MOV_LSR) X(MOV_ASR) X(MOV_LSL_S) X(MOV_LSR_S) X(MOV_ASR_S) X(ADD_LSL) \
 	X(PATCH_IMM) X(PATCH_IMM_C) X(PATCH_LSL) X(PATCH_LSL_C) X(PATCH_OFFSET) \
-	X(ADDRESS) X(ADDRESS_I) X(ADDRESS_M) X(LOAD_PC) X(TRANSFER) \
-	X(MULTIPLY_WAIT) X(MULTIPLY_CARRY) X(MUL) X(MUL_S) X(MLA) X(MLA_S) X(MULL) X(MRS) X(MSR) \
+	X(ADDRESS) X(ADDRESS_I) X(ADDRESS_M) X(LOAD_PC) X(TRANSFER) X(TRANSFER_CHECK) X(TRANSFER_CHECK_R) \
+	X(MULTIPLY_WAIT) X(MULTIPLY_CARRY) X(MUL) X(MUL_CHECK) X(MUL_S) X(MUL_S_CHECK) X(MLA) X(MLA_CHECK) X(MLA_S) X(MLA_S_CHECK) X(MULL) X(MRS) X(MSR) \
 	X(EXECUTE) X(EXECUTE_GO) X(SYSTEM) X(STEP) \
 	X(GO_ARM) X(GO_THUMB) X(BX) X(RELOAD) X(LINK) X(FORM_WORD) X(FORM) \
 	X(IDLE) X(HEAD) X(CAREFUL) X(DEFER) X(DEFERRED)
@@ -71,8 +71,10 @@ enum {
 	CONDITIONS(X)
 #undef X
 	// Each load and store: a base and a constant, a base and a register, and an address worked out
-	// before it; then those for cartridge code with the prefetch buffer
-#define X(N) OP_##N##_I, OP_##N##_R, OP_##N##_A, OP_##N##_IP, OP_##N##_RP, OP_##N##_AP,
+	// before it; then those for cartridge code with the prefetch buffer. Each has a second form that
+	// makes the check after it, still there after it, itself.
+#define X(N) OP_##N##_I, OP_##N##_I_CHECK, OP_##N##_R, OP_##N##_R_CHECK, OP_##N##_A, OP_##N##_A_CHECK, \
+	OP_##N##_IP, OP_##N##_IP_CHECK, OP_##N##_RP, OP_##N##_RP_CHECK, OP_##N##_AP, OP_##N##_AP_CHECK,
 	LOADS(X)
 	STORES(X)
 #undef X
@@ -84,7 +86,7 @@ enum {
 // What an operation on data takes second: a constant, a register, or m, what an operation before
 // it left
 enum { FORM_IMM = 0, FORM_REG = 2, FORM_SHIFTED = 4 };
-enum { ADDRESS_REG = 1, ADDRESS_READY = 2, ADDRESS_ROM_CODE = 3 };
+enum { ADDRESS_REG = 2, ADDRESS_READY = 4, ADDRESS_ROM_CODE = 6 };
 enum { MULL_SIGNED = 1, MULL_ADDS = 2, MULL_FLAGS = 4 };
 enum { TRANSFER_LOAD = 1, TRANSFER_BACK = 2, TRANSFER_TO_PC = 4 };
 
@@ -238,7 +240,7 @@ static inline bool romAnswers(const struct GBA* gba, uint32_t address, uint32_t 
 // exact CPU to run it.
 static __attribute__((noinline)) int32_t transfer(struct GBA* gba, const union Op* op, int32_t cyc) {
 	uint32_t* const r = gba->cpu.r;
-	uint32_t const list = op->imm;
+	uint32_t const list = op->imm & 0xFFFF;
 	int const count = __builtin_popcount(list);
 	bool const load = op->b & TRANSFER_LOAD;
 	uint32_t const first = r[op->a] + (uint32_t) ((int8_t) op->d * 4);
@@ -434,7 +436,8 @@ static RUNNER int opsRun(struct GBA* gba, const union Op* op, const void* const*
 #define X(N, passes) &&SKIP_##N,
 		CONDITIONS(X)
 #undef X
-#define X(N) &&N##_AT_I, &&N##_AT_R, &&N##_AT_A, &&N##_AT_IP, &&N##_AT_RP, &&N##_AT_AP,
+#define X(N) &&N##_AT_I, &&N##_AT_I_CHECK, &&N##_AT_R, &&N##_AT_R_CHECK, &&N##_AT_A, &&N##_AT_A_CHECK, \
+	&&N##_AT_IP, &&N##_AT_IP_CHECK, &&N##_AT_RP, &&N##_AT_RP_CHECK, &&N##_AT_AP, &&N##_AT_AP_CHECK,
 		LOADS(X)
 		STORES(X)
 #undef X
@@ -462,6 +465,14 @@ static RUNNER int opsRun(struct GBA* gba, const union Op* op, const void* const*
 #define FILL() do { cyc = cpu->cycles - cpu->nextEvent; baseIn(gba); FLAGS_IN(); } while (0)
 #define GO() goto *op->run
 #define NEXT() do { ++op; GO(); } while (0)
+	// Leaves for the exact CPU unless the instructions up to the next check end before the next
+	// event.
+#define CHECK() if (RARE(cyc + (int32_t) op->total >= 0)) { op = RELATIVE(op, op->rel); GO(); }
+	// The fetch after one that may have stopped the buffer restarts it.
+#define RESTART() (cpu->fetchSeq = true, cpu->prefetching = true)
+	// The next operation, which is a check, made here
+#define NEXT_CHECK() do { ++op; CHECK(); NEXT(); } while (0)
+#define NEXT_CHECK_R() do { ++op; CHECK(); RESTART(); NEXT(); } while (0)
 	baseIn(gba);
 	FLAGS_IN();
 	GO();
@@ -506,7 +517,7 @@ static RUNNER int opsRun(struct GBA* gba, const union Op* op, const void* const*
 	// the fetch after one starts it again, nonsequential. Compiled code treats that as a fetch from
 	// the buffer whose read finishes then; until the fetch, the buffer stays stopped for the exact CPU.
 #define MISSED() do { if (RARE(!cpu->prefetching)) { cpu->fetchSeq = false; gba->jitBase = cyc + op->miss; } } while (0)
-#define LOAD(N, FORM, P, WHERE) \
+#define LOAD(N, FORM, P, WHERE, AFTER) \
 	N##_AT_##FORM: { \
 		uint32_t const at = WHERE; \
 		uint32_t const region = at >> 24; \
@@ -515,14 +526,14 @@ static RUNNER int opsRun(struct GBA* gba, const union Op* op, const void* const*
 		if (region == REGION_IWRAM && cyc + 2 < 0) { \
 			cyc += 2; \
 			r[op->a] = loadData(KIND, &gba->iwram[at & (SIZE_IWRAM - BYTES)], at); \
-			NEXT(); \
+			AFTER(); \
 		} \
 		if (region == REGION_EWRAM) { \
 			int32_t const after = cyc + 2 + (BYTES == 4 ? gba->waitN32 : gba->waitN16)[REGION_EWRAM]; \
 			if (after < 0) { \
 				cyc = after; \
 				r[op->a] = loadData(KIND, &gba->ewram[at & (SIZE_EWRAM - BYTES)], at); \
-				NEXT(); \
+				AFTER(); \
 			} \
 		} else if (region - REGION_ROM0 <= REGION_ROM2_EX - REGION_ROM0) { \
 			uint32_t const rom = at & (SIZE_ROM - BYTES); \
@@ -534,7 +545,7 @@ static RUNNER int opsRun(struct GBA* gba, const union Op* op, const void* const*
 				if (P) { \
 					MISSED(); \
 				} \
-				NEXT(); \
+				AFTER(); \
 			} \
 		} \
 		uint64_t const got = otherLoad(gba, op, KIND, at, cyc); \
@@ -543,9 +554,9 @@ static RUNNER int opsRun(struct GBA* gba, const union Op* op, const void* const*
 		if (P) { \
 			MISSED(); \
 		} \
-		NEXT(); \
+		AFTER(); \
 	}
-#define STORE(N, FORM, P, WHERE, WHAT) \
+#define STORE(N, FORM, P, WHERE, WHAT, AFTER) \
 	N##_AT_##FORM: { \
 		uint32_t const at = WHERE; \
 		uint32_t const region = at >> 24; \
@@ -559,7 +570,7 @@ static RUNNER int opsRun(struct GBA* gba, const union Op* op, const void* const*
 				cyc = codeStore(gba, op, at, cyc); \
 			} \
 			cyc += 1; \
-			NEXT(); \
+			AFTER(); \
 		} \
 		if (region == REGION_EWRAM) { \
 			int32_t const cost = 1 + (BYTES == 4 ? gba->waitN32 : gba->waitN16)[REGION_EWRAM]; \
@@ -570,25 +581,33 @@ static RUNNER int opsRun(struct GBA* gba, const union Op* op, const void* const*
 					cyc = codeStore(gba, op, at, cyc); \
 				} \
 				cyc += cost; \
-				NEXT(); \
+				AFTER(); \
 			} \
 		} \
 		cyc = otherStore(gba, op, KIND, at, what, cyc); \
 		if (P) { \
 			MISSED(); \
 		} \
-		NEXT(); \
+		AFTER(); \
 	}
 #define AT_I (r[op->b] + (uint32_t) (int32_t) op->offset)
 #define AT_R (r[op->b] + (r[op->c] << op->d))
 #define X(N) \
-	LOAD(N, I, 0, AT_I) LOAD(N, R, 0, AT_R) LOAD(N, A, 0, address) \
-	LOAD(N, IP, 1, AT_I) LOAD(N, RP, 1, AT_R) LOAD(N, AP, 1, address)
+	LOAD(N, I, 0, AT_I, NEXT) LOAD(N, I_CHECK, 0, AT_I, NEXT_CHECK) \
+	LOAD(N, R, 0, AT_R, NEXT) LOAD(N, R_CHECK, 0, AT_R, NEXT_CHECK) \
+	LOAD(N, A, 0, address, NEXT) LOAD(N, A_CHECK, 0, address, NEXT_CHECK) \
+	LOAD(N, IP, 1, AT_I, NEXT) LOAD(N, IP_CHECK, 1, AT_I, NEXT_CHECK_R) \
+	LOAD(N, RP, 1, AT_R, NEXT) LOAD(N, RP_CHECK, 1, AT_R, NEXT_CHECK_R) \
+	LOAD(N, AP, 1, address, NEXT) LOAD(N, AP_CHECK, 1, address, NEXT_CHECK_R)
 	LOADS(X)
 #undef X
 #define X(N) \
-	STORE(N, I, 0, AT_I, r[op->a]) STORE(N, R, 0, AT_R, r[op->a]) STORE(N, A, 0, address, value) \
-	STORE(N, IP, 1, AT_I, r[op->a]) STORE(N, RP, 1, AT_R, r[op->a]) STORE(N, AP, 1, address, value)
+	STORE(N, I, 0, AT_I, r[op->a], NEXT) STORE(N, I_CHECK, 0, AT_I, r[op->a], NEXT_CHECK) \
+	STORE(N, R, 0, AT_R, r[op->a], NEXT) STORE(N, R_CHECK, 0, AT_R, r[op->a], NEXT_CHECK) \
+	STORE(N, A, 0, address, value, NEXT) STORE(N, A_CHECK, 0, address, value, NEXT_CHECK) \
+	STORE(N, IP, 1, AT_I, r[op->a], NEXT) STORE(N, IP_CHECK, 1, AT_I, r[op->a], NEXT_CHECK_R) \
+	STORE(N, RP, 1, AT_R, r[op->a], NEXT) STORE(N, RP_CHECK, 1, AT_R, r[op->a], NEXT_CHECK_R) \
+	STORE(N, AP, 1, address, value, NEXT) STORE(N, AP_CHECK, 1, address, value, NEXT_CHECK_R)
 	STORES(X)
 #undef X
 
@@ -614,11 +633,6 @@ DO_PEND: {
 	gba->jitBase = fromTime > fromBase ? fromTime : fromBase;
 	NEXT();
 }
-	// Leaves for the exact CPU unless the instructions up to the next check end before the next
-	// event.
-#define CHECK() if (RARE(cyc + (int32_t) op->total >= 0)) { op = RELATIVE(op, op->rel); GO(); }
-	// The fetch after one that may have stopped the buffer restarts it.
-#define RESTART() (cpu->fetchSeq = true, cpu->prefetching = true)
 DO_CHECK:
 	CHECK();
 	NEXT();
@@ -690,6 +704,18 @@ DO_JUMP:
 	cyc += op->d;
 	op = RELATIVE(op, op->rel);
 	GO();
+	// To a check
+DO_JUMP_CHECK:
+	cyc += op->d;
+	op = RELATIVE(op, op->rel);
+	CHECK();
+	NEXT();
+DO_JUMP_CHECK_R:
+	cyc += op->d;
+	op = RELATIVE(op, op->rel);
+	CHECK();
+	RESTART();
+	NEXT();
 
 	// Shifts by a constant, 1 to 32 but for LSL and ROR (1 to 31), and with the carry they leave.
 #define SHIFTED(TO, COMPUTE) { uint32_t const x = r[op->b]; uint32_t const by = op->c; (void) by; TO = COMPUTE; } NEXT();
@@ -821,27 +847,35 @@ DO_LOAD_PC: {
 }
 	// An LDM or STM. The slot after it says how far on to go when it's done here; the operations
 	// after that are the exact CPU's way.
-DO_TRANSFER: {
-	int32_t const cycles = transfer(gba, op, cyc);
-	if (cycles >= 0) {
-		cyc += cycles;
-		op = RELATIVE(op, op[1].data[0]);
-		GO();
+#define TRANSFER(AFTER) { \
+		cyc += op->cyc; \
+		int32_t const cycles = transfer(gba, op, cyc); \
+		if (cycles >= 0) { \
+			cyc += cycles; \
+			op = RELATIVE(op, op[1].data[0]); \
+			AFTER; \
+			GO(); \
+		} \
+		op += 2; \
+		GO(); \
 	}
-	op += 2;
-	GO();
-}
+DO_TRANSFER: TRANSFER((void) 0)
+DO_TRANSFER_CHECK: TRANSFER(CHECK(); ++op)
+DO_TRANSFER_CHECK_R: TRANSFER(CHECK(); RESTART(); ++op)
 
 	// Multiplies. The multiplier stops early once the rest of the operand is all zeros (or all ones,
 	// when signed).
-DO_MULTIPLY_WAIT: {
-	uint32_t x = r[op->a];
-	if (op->b) {
-		x ^= (uint32_t) ((int32_t) x >> 31);
-	}
-	cyc += (31 - __builtin_clz(x | 1)) / 8 + 1 + op->c;
+#define MULTIPLY_CYCLES(X, SIGN, EXTRA) do { \
+		uint32_t x = X; \
+		if (SIGN) { \
+			x ^= (uint32_t) ((int32_t) x >> 31); \
+		} \
+		cyc += (31 - __builtin_clz(x | 1)) / 8 + 1 + (EXTRA); \
+	} while (0)
+DO_MULTIPLY_WAIT:
+	cyc += op->cyc;
+	MULTIPLY_CYCLES(r[op->a], op->b, op->c);
 	NEXT();
-}
 DO_MULTIPLY_CARRY:
 	gba->jitScratch[0] = r[op->a];
 	gba->jitScratch[1] = r[op->b];
@@ -849,18 +883,14 @@ DO_MULTIPLY_CARRY:
 	gba->jitScratch[3] = op->d == 0xFF ? 0 : r[op->d];
 	carry = jitMultiplyCarry(gba, op->imm);
 	NEXT();
-DO_MUL:
-	r[op->a] = r[op->b] * r[op->c];
-	NEXT();
-DO_MUL_S:
-	n = z = r[op->a] = r[op->b] * r[op->c];
-	NEXT();
-DO_MLA:
-	r[op->a] = r[op->b] * r[op->c] + r[op->d];
-	NEXT();
-DO_MLA_S:
-	n = z = r[op->a] = r[op->b] * r[op->c] + r[op->d];
-	NEXT();
+	// These count their own cycles: offset is the multiplier's register, which can be the destination.
+#define MULTIPLY(N, EXTRA, PRODUCT) \
+	DO_##N: cyc += op->cyc; MULTIPLY_CYCLES(r[op->offset], true, EXTRA); PRODUCT; NEXT(); \
+	DO_##N##_CHECK: cyc += op->cyc; MULTIPLY_CYCLES(r[op->offset], true, EXTRA); PRODUCT; NEXT_CHECK();
+	MULTIPLY(MUL, 0, r[op->a] = r[op->b] * r[op->c])
+	MULTIPLY(MUL_S, 0, n = z = r[op->a] = r[op->b] * r[op->c])
+	MULTIPLY(MLA, 1, r[op->a] = r[op->b] * r[op->c] + r[op->d])
+	MULTIPLY(MLA_S, 1, n = z = r[op->a] = r[op->b] * r[op->c] + r[op->d])
 DO_MULL: {
 	uint64_t w = op->imm & MULL_SIGNED ? (uint64_t) ((int64_t) (int32_t) r[op->b] * (int32_t) r[op->c]) : (uint64_t) r[op->b] * r[op->c];
 	if (op->imm & MULL_ADDS) {

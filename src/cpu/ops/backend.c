@@ -43,6 +43,11 @@ struct Compiler {
 	struct Block* block;
 	uint8_t* p;
 	uint8_t* end;
+	// The operation just emitted; its form that makes the check after it too, or 0, and whether that
+	// restarts the prefetch buffer
+	union Op* last;
+	int checkKind;
+	bool checkRestarts;
 	// Written instead of memory past the end; the block is then compiled again elsewhere.
 	union Op spare;
 	struct Inst* insts;
@@ -101,6 +106,10 @@ static union Op* slot(struct Compiler* c) {
 static union Op* emit(struct Compiler* c, int kind) {
 	union Op* const op = slot(c);
 	op->run = opsTable[kind];
+	bool const access = kind >= OP_LOAD32_I && kind <= OP_STORE8_AP;
+	c->last = op;
+	c->checkKind = access || (kind >= OP_MUL && kind <= OP_MLA_S) ? kind + 1 : 0;
+	c->checkRestarts = access && (kind - OP_LOAD32_I) % (OP_LOAD16_I - OP_LOAD32_I) >= ADDRESS_ROM_CODE;
 	return op;
 }
 
@@ -312,14 +321,13 @@ static struct Second shifter(struct Compiler* c, const struct Inst* in, bool wan
 		return o->rm == 15 ? constant(c, pcRead(c, in), CARRY_SAME, false) : (struct Second) { .form = FORM_REG, .reg = o->rm };
 	}
 	int const rm = source(c, in, o->rm);
-	static const uint8_t kinds[4][2] = { { OP_LSL, OP_LSL_C }, { OP_LSR, OP_LSR_C }, { OP_ASR, OP_ASR_C }, { OP_ROR, OP_ROR_C } };
+	static const uint16_t kinds[4][2] = { { OP_LSL, OP_LSL_C }, { OP_LSR, OP_LSR_C }, { OP_ASR, OP_ASR_C }, { OP_ROR, OP_ROR_C } };
 	int const kind = o->type == SHIFT_ROR && !amount ? (wantCarry ? OP_RRX_C : OP_RRX) : kinds[o->type][wantCarry];
 	union Op* const op = emit(c, kind);
 	op->b = (uint8_t) rm;
 	op->c = (uint8_t) (amount ? amount : 32);
 	return (struct Second) { .form = FORM_SHIFTED };
 }
-_Static_assert(OPS <= 256, "the kinds fit the shifter's table");
 
 static void emitAlu(struct Compiler* c, const struct Inst* in) {
 	int const op = in->op;
@@ -377,11 +385,12 @@ static void emitAlu(struct Compiler* c, const struct Inst* in) {
 
 static void multiplyWait(struct Compiler* c, int reg, bool sign, int extra) {
 	// After the fetch, which the prefetch buffer can make wait.
-	flushPending(c);
+	uint8_t const cycles = takePending(c);
 	union Op* const op = emit(c, OP_MULTIPLY_WAIT);
 	op->a = (uint8_t) reg;
 	op->b = sign;
 	op->c = (uint8_t) extra;
+	op->cyc = cycles;
 }
 
 // The carry a multiply leaves; 0xFF for no accumulator.
@@ -403,7 +412,7 @@ static void emitMul(struct Compiler* c, const struct Inst* in) {
 	if (in->rm == 15 || in->rs == 15) {
 		source(c, in, 15);
 	}
-	multiplyWait(c, multiplier, true, in->accumulate ? 1 : 0);
+	uint8_t const cycles = takePending(c);
 	uint8_t const live = in->setFlags ? c->liveAfter[c->cur] : 0;
 	if (live & F_C) {
 		multiplyCarry(c, multiplicand, multiplier, in->accumulate ? in->rn : 0xFF, 0xFF, 0);
@@ -414,6 +423,8 @@ static void emitMul(struct Compiler* c, const struct Inst* in) {
 	op->b = in->rm;
 	op->c = in->rs;
 	op->d = in->rn;
+	op->offset = (int16_t) multiplier;
+	op->cyc = cycles;
 }
 
 static void emitMulLong(struct Compiler* c, const struct Inst* in) {
@@ -551,7 +562,7 @@ static void emitHelper(struct Compiler* c, const struct Inst* in, int kind, bool
 }
 
 static void emitBlockTransfer(struct Compiler* c, const struct Inst* in) {
-	flushPending(c);
+	uint8_t const cycles = takePending(c);
 	bool const toPc = loadsPc(in);
 	union Op* fast = NULL;
 	union Op* done = NULL;
@@ -560,7 +571,10 @@ static void emitBlockTransfer(struct Compiler* c, const struct Inst* in) {
 		fast->b = (in->load ? TRANSFER_LOAD : 0) | (in->writeback ? TRANSFER_BACK : 0) | (toPc ? TRANSFER_TO_PC : 0);
 		fast->c = (uint8_t) (transferWriteback(in) / 4);
 		fast->d = (uint8_t) (transferStart(in) / 4);
+		fast->cyc = cycles;
 		done = slot(c);
+	} else {
+		c->pending = cycles;
 	}
 	emitHelper(c, in, toPc ? OP_EXECUTE_GO : OP_EXECUTE, toPc);
 	if (!toPc) {
@@ -568,6 +582,8 @@ static void emitBlockTransfer(struct Compiler* c, const struct Inst* in) {
 	}
 	if (fast) {
 		done->data[0] = (uint32_t) distance(fast, c->p);
+		c->last = fast;
+		c->checkKind = OP_TRANSFER_CHECK;
 	}
 	if (toPc) {
 		if (fast) {
@@ -740,6 +756,11 @@ static void emitPoly(struct Compiler* c, const struct Inst* in, int index) {
 static struct Stub* emitCheck(struct Compiler* c, int index, int most, bool restart) {
 	if (!pendingScalar(c)) {
 		flushPending(c);
+	}
+	if (c->checkKind == OP_TRANSFER_CHECK) {
+		c->last->run = opsTable[restart ? OP_TRANSFER_CHECK_R : OP_TRANSFER_CHECK];
+	} else if (c->checkKind && c->checkRestarts == restart) {
+		c->last->run = opsTable[c->checkKind];
 	}
 	union Op* const op = emit(c, restart ? OP_CHECK_R : OP_CHECK);
 	op->total = (uint16_t) (c->pending + most);
@@ -916,15 +937,26 @@ static bool compileInStretch(struct Jit* jit, struct Block* block, struct Inst* 
 	return true;
 }
 
-static void backendPatchJump(uint8_t* site, const void* target) {
-	union Op* const op = (union Op*) (void*) site;
+// Points a jump at an operation, to make the check itself if that is one.
+static void aimJump(union Op* op, const void* target) {
 	op->rel = distance(op, target);
+	const void* const to = ((const union Op*) target)->run;
+	op->run = opsTable[to == opsTable[OP_CHECK] ? OP_JUMP_CHECK : to == opsTable[OP_CHECK_R] ? OP_JUMP_CHECK_R : OP_JUMP];
+}
+
+static void backendPatchJump(uint8_t* site, const void* target) {
+	aimJump((union Op*) (void*) site, target);
 }
 
 static void backendIdleHead(struct Block* block, bool on) {
 	union Op* const op = (union Op*) (void*) block->headSite;
 	bool const restart = op->run == opsTable[OP_CHECK_R] || op->run == opsTable[OP_CHECK_HEAD_R];
 	op->run = opsTable[on ? (restart ? OP_CHECK_HEAD_R : OP_CHECK_HEAD) : (restart ? OP_CHECK_R : OP_CHECK)];
+	for (struct Link* link = block->incoming; link; link = link->nextIncoming) {
+		if (!link->careful) {
+			aimJump((union Op*) (void*) link->site, block->entry);
+		}
+	}
 }
 
 static int enter(struct GBA* gba, void* entry) {
