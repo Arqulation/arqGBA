@@ -1984,6 +1984,8 @@ static char replayGamePath[PATH_SIZE];
 // Whether the Action Replay loaded has a game on top.
 static bool replayHasGame;
 static const struct retro_game_info* replayGameGiven;
+// The game on top came from the subsystem, so it stays through a restart whatever the options say
+static bool replayGameStays;
 
 // Before, the game on top was kept in this file, for every cheat cartridge; it's read for a
 // cartridge whose save doesn't say.
@@ -3324,7 +3326,7 @@ static enum ReplayHint replayHintNow(void) {
 // the console has restarted (gameOnTopIn). Not in netplay, where the game on top is the host's, nor
 // with the game given by the subsystem.
 static bool swapGameOnTop(void) {
-	if (!actionReplayLoaded || replayGameGiven || netplaySeen || playersHere > 1) {
+	if (!actionReplayLoaded || replayGameStays || netplaySeen || playersHere > 1) {
 		return false;
 	}
 	const char* const chosen = chosenReplayGame();
@@ -3839,7 +3841,8 @@ static bool loadGameSpecial(unsigned type, const struct retro_game_info* info, s
 		replayGameGiven = &info[1];
 		bool const loaded = gameBoyReplay ? loadGameBoy(&info[0], NULL) : loadAdvance(&info[0], NULL);
 		replayGameGiven = NULL;
-		return loaded && actionReplayLoaded;
+		replayGameStays = loaded && actionReplayLoaded;
+		return replayGameStays;
 	}
 	return false;
 }
@@ -3877,6 +3880,7 @@ void retro_unload_game(void) {
 		rememberReplayChoice();
 		keepReplayFlash(true);
 	}
+	replayGameStays = false;
 	keepReplayFactory(NULL, 0);
 	stopFastForward();
 	actionReplayLoaded = gameGenieLoaded = xploderLoaded = false;
@@ -5491,8 +5495,8 @@ void retro_run(void) {
 		applyCpuClock(false);
 		// A new Game on Top goes in as the game runs again: the frontend runs none while its menu is
 		// open, so stepping through the list doesn't start the console again at each game
-		const char* const top = actionReplayLoaded && !replayGameGiven && !netplaySeen && playersHere == 1 ? chosenReplayGame() : NULL;
-		if (actionReplayLoaded && !replayGameGiven && !netplaySeen && playersHere == 1 && strcmp(top ? top : "", replayTried)) {
+		const char* const top = actionReplayLoaded && !replayGameStays && !netplaySeen && playersHere == 1 ? chosenReplayGame() : NULL;
+		if (actionReplayLoaded && !replayGameStays && !netplaySeen && playersHere == 1 && strcmp(top ? top : "", replayTried)) {
 			cheatRestartDue = true;
 		}
 	}
