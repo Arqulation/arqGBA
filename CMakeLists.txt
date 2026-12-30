@@ -65,7 +65,7 @@ set(CORE_SOURCES
 	src/video/video.c
 )
 
-option(ARQ_GBA_JIT "Build the recompiler, where there is a backend for the CPU" ON)
+option(ARQ_GBA_JIT "Build the recompiler and the block interpreter" ON)
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
 	list(APPEND CORE_SOURCES src/video/render-x86.c)
 	set(BACKEND src/cpu/x64/backend.c)

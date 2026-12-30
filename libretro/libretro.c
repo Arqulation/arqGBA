@@ -1428,16 +1428,25 @@ static void resetAdvance(struct GBA* machine) {
 	gbaReset(machine, skipBios);
 }
 
+// CPU Emulation, and the same for the Game Boy.
+static enum CpuCore cpuCoreChosen(void) {
+	return optionIs(environment, "arq_gba_cpu_core", "interpreter") ? CPU_INTERPRETER : optionIs(environment, "arq_gba_cpu_core", "blocks") ? CPU_BLOCKS : CPU_RECOMPILER;
+}
+
+static enum LibretroGbCpu gbCpuFor(enum CpuCore core) {
+	return core == CPU_INTERPRETER ? LIBRETRO_GB_INTERPRETER : core == CPU_BLOCKS ? LIBRETRO_GB_BLOCKS : LIBRETRO_GB_RECOMPILER;
+}
+
 // Puts the consoles on the CPU Clock chosen, when it changed or a state from another was loaded
 // (loaded).
 // The CPU Clock, and CPU Emulation with it.
 static void applyCpuClock(bool loaded) {
 	libretroGbSetCpuClock(4 + clockNow(), loaded);
-	bool const interpreter = optionIs(environment, "arq_gba_cpu_core", "interpreter");
-	libretroGbSetRecompiler(!interpreter);
+	enum CpuCore const core = cpuCoreChosen();
+	libretroGbSetCpu(gbCpuFor(core));
 	for (int i = 0; !gameBoy && i < playersHere; ++i) {
 		gbaSetOverclock(gbas[i], clockNow());
-		gbaSetCpuCore(gbas[i], interpreter ? CPU_INTERPRETER : CPU_RECOMPILER);
+		gbaSetCpuCore(gbas[i], core);
 	}
 }
 
@@ -3536,7 +3545,7 @@ static bool loadGameBoy(const struct retro_game_info* game, const struct retro_g
 	booting = true;
 	libretroGbSetCpuClock(4 + clockNow(), false);
 	// The Game Boy starts on the CPU Emulation chosen, without generating code for the interpreter.
-	libretroGbSetRecompiler(!optionIs(environment, "arq_gba_cpu_core", "interpreter"));
+	libretroGbSetCpu(gbCpuFor(cpuCoreChosen()));
 	char error[256];
 	libretroGbSelect(0);
 	// An Action Replay runs the game on top of it, which the Game Boy core loads as its cartridge.
