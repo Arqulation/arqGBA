@@ -675,6 +675,7 @@ static void emitBlockTransfer(struct Compiler* c, const struct Inst* in) {
 		fast->d = (uint8_t) (transferStart(in) / 4);
 		fast->cyc = cycles;
 		done = slot(c);
+		done->data[1] = (uint32_t) __builtin_popcount(in->list);
 	} else {
 		c->pending = cycles;
 	}

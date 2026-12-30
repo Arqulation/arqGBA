@@ -103,6 +103,8 @@ enum { MULL_SIGNED = 1, MULL_ADDS = 2, MULL_FLAGS = 4 };
 enum { TRANSFER_LOAD = 1, TRANSFER_BACK = 2, TRANSFER_TO_PC = 4 };
 
 #define RARE(x) __builtin_expect(!!(x), 0)
+// That no event falls inside an access, which compilers take a comparison with 0 not to be
+#define USUAL(x) __builtin_expect(!!(x), 1)
 #define RELATIVE(op, by) ((const union Op*) (const void*) ((const uint8_t*) (op) + (int32_t) (by)))
 
 static inline uint32_t opsRor(uint32_t value, uint32_t by) {
@@ -124,11 +126,11 @@ static inline void baseIn(struct GBA* gba) {
 }
 
 // The cycle that stopping the prefetch buffer costs: 0 when it's stopped or far ahead.
-static inline int stopPenalty(const struct GBA* gba, int32_t cyc) {
+static inline int stopPenalty(const struct GBA* gba, int32_t cyc, int32_t base) {
 	if (!gba->cpu.prefetching) {
 		return 0;
 	}
-	uint32_t const lead = (uint32_t) cyc - (uint32_t) gba->jitBase;
+	uint32_t const lead = (uint32_t) cyc - (uint32_t) base;
 	return lead <= 127 ? gba->jitStopPenalty[gba->prefetcher.width == 4][gba->prefetcher.duty][lead] : 0;
 }
 
@@ -248,15 +250,58 @@ static inline bool romAnswers(const struct GBA* gba, uint32_t address, uint32_t 
 	       ((address >> 24) != REGION_ROM2_EX || (gba->savedata.type != SAVEDATA_EEPROM && gba->savedata.type != SAVEDATA_EEPROM512));
 }
 
+// The same within a work RAM, with no wrapping: how nearly all go.
+static inline __attribute__((always_inline)) int32_t transferRam(struct GBA* gba, const union Op* op, uint8_t* memory, const uint8_t* code, uint32_t at, int32_t cycles) {
+	uint32_t* const r = gba->cpu.r;
+	uint32_t left = op->imm & 0xFFFF;
+	uint32_t const moved = r[op->a] + (uint32_t) ((int8_t) op->d * 4) + (uint32_t) ((int8_t) op->c * 4);
+	uint8_t* p = memory + at;
+	if (op->b & TRANSFER_LOAD) {
+		bool const back = (op->b & TRANSFER_BACK) && !(left >> op->a & 1);
+		do {
+			memcpy(&r[__builtin_ctz(left)], p, 4);
+			p += 4;
+		} while (left &= left - 1);
+		if (back) {
+			r[op->a] = moved;
+		}
+		return cycles;
+	}
+	const uint8_t* const last = code + (at >> 2) + op[1].data[1];
+	for (const uint8_t* q = code + (at >> 2); q < last; ++q) {
+		if (RARE(*q)) {
+			return -1;
+		}
+	}
+	do {
+		memcpy(p, &r[__builtin_ctz(left)], 4);
+		p += 4;
+	} while (left &= left - 1);
+	if (op->b & TRANSFER_BACK) {
+		r[op->a] = moved;
+	}
+	return cycles;
+}
+
 // An LDM or STM within one memory. Returns the cycles it took, or -1 having done nothing, for the
 // exact CPU to run it.
 static __attribute__((noinline)) int32_t transfer(struct GBA* gba, const union Op* op, int32_t cyc) {
 	uint32_t* const r = gba->cpu.r;
 	uint32_t const list = op->imm & 0xFFFF;
-	int const count = __builtin_popcount(list);
+	int const count = (int) op[1].data[1];
 	bool const load = op->b & TRANSFER_LOAD;
 	uint32_t const first = r[op->a] + (uint32_t) ((int8_t) op->d * 4);
 	int const region = first >> 24;
+	if (USUAL(!(first & 3))) {
+		uint32_t const bytes = 4 * (uint32_t) count;
+		int32_t const cycles = count * (1 + gba->waitS32[region]) + (load ? 1 : 0);
+		if (USUAL(region == REGION_IWRAM && (first & (SIZE_IWRAM - 1)) + bytes <= SIZE_IWRAM && cyc + cycles < 0)) {
+			return transferRam(gba, op, gba->iwram, gba->iwramCode, first & (SIZE_IWRAM - 1), cycles);
+		}
+		if (region == REGION_EWRAM && (first & (SIZE_EWRAM - 1)) + bytes <= SIZE_EWRAM && cyc + cycles < 0) {
+			return transferRam(gba, op, gba->ewram, gba->ewramCode, first & (SIZE_EWRAM - 1), cycles);
+		}
+	}
 	if ((first & 3) || (first + 4 * (uint32_t) count - 4) >> 24 != (uint32_t) region) {
 		return -1;
 	}
@@ -369,7 +414,7 @@ static inline int32_t refill(struct GBA* gba, uint32_t pc, bool thumb, int32_t c
 	if (region > REGION_ROM2_EX || gba->prefetchDisabled || !((pc + size) & 0x1FFFF) || (gba->cpu.prefetching && gba->prefetcher.head == pc)) {
 		return -1;
 	}
-	int32_t const cost = stopPenalty(gba, cyc) + costs[region];
+	int32_t const cost = stopPenalty(gba, cyc, gba->jitBase) + costs[region];
 	if (cyc + cost >= 0) {
 		return -1;
 	}
@@ -475,11 +520,15 @@ static RUNNER int opsRun(struct GBA* gba, const union Op* op, const void* const*
 	// What a shift left; an access's address and the value to store; a block's key
 	uint32_t m = 0, address = 0, value = 0, key = 0;
 	int reason;
+	// gba->jitBase, which only what's called from here reads and writes there
+	int32_t base;
 
+#define BASE_OUT() (gba->jitBase = base)
+#define BASE_IN() (base = gba->jitBase)
 #define FLAGS_IN() (n = cpu->cpsr, z = ~cpu->cpsr & PSR_Z, carry = cpu->cpsr >> 29 & 1, v = cpu->cpsr << 3)
 #define FLAGS_OUT() (cpu->cpsr = (cpu->cpsr & 0x0FFFFFFF) | (n & 0x80000000) | (uint32_t) !z << 30 | carry << 29 | (v >> 31) << 28)
-#define SPILL() do { FLAGS_OUT(); cpu->cycles = cyc + cpu->nextEvent; baseOut(gba); } while (0)
-#define FILL() do { cyc = cpu->cycles - cpu->nextEvent; baseIn(gba); FLAGS_IN(); } while (0)
+#define SPILL() do { FLAGS_OUT(); cpu->cycles = cyc + cpu->nextEvent; BASE_OUT(); baseOut(gba); } while (0)
+#define FILL() do { cyc = cpu->cycles - cpu->nextEvent; baseIn(gba); BASE_IN(); FLAGS_IN(); } while (0)
 #define GO() goto *op->run
 #define NEXT() do { ++op; GO(); } while (0)
 	// Leaves for the exact CPU unless the instructions up to the next check end before the next
@@ -489,24 +538,24 @@ static RUNNER int opsRun(struct GBA* gba, const union Op* op, const void* const*
 #define RESTART() (cpu->fetchSeq = true, cpu->prefetching = true)
 	// The cycles outstanding, with all four terms
 #define PEND_ALL(T, B, C, D) do { \
-		int32_t const base = gba->jitBase; \
 		int32_t const fromTime = cyc + (C); \
 		int32_t const fromBase = base + (D); \
 		int32_t const time = cyc + (T); \
 		int32_t const ready = base + (B); \
 		cyc = time > ready ? time : ready; \
-		gba->jitBase = fromTime > fromBase ? fromTime : fromBase; \
+		base = fromTime > fromBase ? fromTime : fromBase; \
 	} while (0)
 #define PEND_BYTES() PEND_ALL((int8_t) op->a, (int8_t) op->b, (int8_t) op->c, (int8_t) op->d)
 	// and with the prefetch buffer's base set from the time alone
-#define PEND_SET(T, C) do { gba->jitBase = cyc + (C); cyc += (T); } while (0)
+#define PEND_SET(T, C) do { base = cyc + (C); cyc += (T); } while (0)
 	// Data or a refill from the cartridge stops the prefetch buffer: one cycle more if a read is
 	// about to finish. DUTY is the duty cycle, WORDS whether it reads words.
-#define STOP(DUTY, WORDS) do { uint32_t const lead = (uint32_t) cyc - (uint32_t) gba->jitBase; if (lead <= 127) { cyc += gba->jitStopPenalty[WORDS][DUTY][lead]; } } while (0)
+#define STOP(DUTY, WORDS) do { uint32_t const lead = (uint32_t) cyc - (uint32_t) base; if (lead <= 127) { cyc += gba->jitStopPenalty[WORDS][DUTY][lead]; } } while (0)
 	// The next operation, which is a check, made here
 #define NEXT_CHECK() do { ++op; CHECK(); NEXT(); } while (0)
 #define NEXT_CHECK_R() do { ++op; CHECK(); RESTART(); NEXT(); } while (0)
 	baseIn(gba);
+	BASE_IN();
 	FLAGS_IN();
 	GO();
 
@@ -569,29 +618,29 @@ static RUNNER int opsRun(struct GBA* gba, const union Op* op, const void* const*
 	// P: in cartridge code with the prefetch buffer, whose data accesses to the cartridge stop it, and
 	// the fetch after one starts it again, nonsequential. Compiled code treats that as a fetch from
 	// the buffer whose read finishes then; until the fetch, the buffer stays stopped for the exact CPU.
-#define MISSED() do { if (RARE(!cpu->prefetching)) { cpu->fetchSeq = false; gba->jitBase = cyc + op->miss; } } while (0)
+#define MISSED() do { if (RARE(!cpu->prefetching)) { cpu->fetchSeq = false; base = cyc + op->miss; } } while (0)
 #define LOAD(N, FORM, P, WHERE, AFTER) \
 	N##_AT_##FORM: { \
 		uint32_t const at = WHERE; \
 		uint32_t const region = at >> 24; \
 		enum { KIND = MEM_##N, BYTES = KIND == MEM_LOAD32 ? 4 : KIND == MEM_LOAD16 || KIND == MEM_LOADS16 ? 2 : 1 }; \
 		cyc += op->cyc; \
-		if (region == REGION_IWRAM && cyc + 2 < 0) { \
+		if (region == REGION_IWRAM && USUAL(cyc + 2 < 0)) { \
 			cyc += 2; \
 			r[op->a] = loadData(KIND, &gba->iwram[at & (SIZE_IWRAM - BYTES)], at); \
 			AFTER(); \
 		} \
 		if (region == REGION_EWRAM) { \
 			int32_t const after = cyc + 2 + (BYTES == 4 ? gba->waitN32 : gba->waitN16)[REGION_EWRAM]; \
-			if (after < 0) { \
+			if (USUAL(after < 0)) { \
 				cyc = after; \
 				r[op->a] = loadData(KIND, &gba->ewram[at & (SIZE_EWRAM - BYTES)], at); \
 				AFTER(); \
 			} \
 		} else if (region - REGION_ROM0 <= REGION_ROM2_EX - REGION_ROM0) { \
 			uint32_t const rom = at & (SIZE_ROM - BYTES); \
-			int32_t const after = cyc + 2 + (P ? stopPenalty(gba, cyc) : 0) + (BYTES == 4 ? gba->waitN32 : gba->waitN16)[region]; \
-			if (after < 0 && romAnswers(gba, at, rom)) { \
+			int32_t const after = cyc + 2 + (P ? stopPenalty(gba, cyc, base) : 0) + (BYTES == 4 ? gba->waitN32 : gba->waitN16)[region]; \
+			if (USUAL(after < 0 && romAnswers(gba, at, rom))) { \
 				cyc = after; \
 				cpu->prefetching = false; \
 				r[op->a] = loadData(KIND, &gba->rom[rom], at); \
@@ -601,7 +650,9 @@ static RUNNER int opsRun(struct GBA* gba, const union Op* op, const void* const*
 				AFTER(); \
 			} \
 		} \
+		BASE_OUT(); \
 		uint64_t const got = otherLoad(gba, op, KIND, at, cyc); \
+		BASE_IN(); \
 		cyc = (int32_t) (got >> 32); \
 		r[op->a] = (uint32_t) got; \
 		if (P) { \
@@ -616,28 +667,34 @@ static RUNNER int opsRun(struct GBA* gba, const union Op* op, const void* const*
 		uint32_t const what = WHAT; \
 		enum { KIND = MEM_##N, BYTES = KIND == MEM_STORE32 ? 4 : KIND == MEM_STORE16 ? 2 : 1 }; \
 		cyc += op->cyc; \
-		if (region == REGION_IWRAM && cyc + 1 < 0) { \
+		if (region == REGION_IWRAM && USUAL(cyc + 1 < 0)) { \
 			uint32_t const offset = at & (SIZE_IWRAM - BYTES); \
 			memcpy(&gba->iwram[offset], &what, BYTES); \
 			if (RARE(gba->iwramCode[offset >> 2])) { \
+				BASE_OUT(); \
 				cyc = codeStore(gba, op, at, cyc); \
+				BASE_IN(); \
 			} \
 			cyc += 1; \
 			AFTER(); \
 		} \
 		if (region == REGION_EWRAM) { \
 			int32_t const cost = 1 + (BYTES == 4 ? gba->waitN32 : gba->waitN16)[REGION_EWRAM]; \
-			if (cyc + cost < 0) { \
+			if (USUAL(cyc + cost < 0)) { \
 				uint32_t const offset = at & (SIZE_EWRAM - BYTES); \
 				memcpy(&gba->ewram[offset], &what, BYTES); \
 				if (RARE(gba->ewramCode[offset >> 2])) { \
+					BASE_OUT(); \
 					cyc = codeStore(gba, op, at, cyc); \
+					BASE_IN(); \
 				} \
 				cyc += cost; \
 				AFTER(); \
 			} \
 		} \
+		BASE_OUT(); \
 		cyc = otherStore(gba, op, KIND, at, what, cyc); \
+		BASE_IN(); \
 		if (P) { \
 			MISSED(); \
 		} \
@@ -681,7 +738,6 @@ DO_PEND_SET:
 	PEND_SET(op->terms[0], op->terms[2]);
 	NEXT();
 DO_PEND: {
-	int32_t const base = gba->jitBase;
 	int32_t const t = cyc;
 	cyc = t + op->terms[0];
 	if (op->terms[1] != NO_TERM && base + op->terms[1] > cyc) {
@@ -689,7 +745,7 @@ DO_PEND: {
 	}
 	int32_t const fromTime = op->terms[2] == NO_TERM ? INT32_MIN : t + op->terms[2];
 	int32_t const fromBase = op->terms[3] == NO_TERM ? INT32_MIN : base + op->terms[3];
-	gba->jitBase = fromTime > fromBase ? fromTime : fromBase;
+	base = fromTime > fromBase ? fromTime : fromBase;
 	NEXT();
 }
 DO_CHECK:
@@ -877,7 +933,7 @@ DO_ADDRESS_M: ADDRESS_FROM(op->c ? -m : m)
 	// A load into r15, whose refill starts the buffer again: a is the kind.
 DO_LOAD_PC: {
 	uint32_t const region = address >> 24;
-	if (region == REGION_IWRAM && cyc + 2 < 0) {
+	if (region == REGION_IWRAM && USUAL(cyc + 2 < 0)) {
 		cyc += 2;
 		r[15] = loadData(op->a, &gba->iwram[address & (SIZE_IWRAM - (uint32_t) accessSize(op->a))], address);
 		NEXT();
@@ -885,15 +941,17 @@ DO_LOAD_PC: {
 	if (region - REGION_ROM0 <= REGION_ROM2_EX - REGION_ROM0) {
 		uint32_t const bytes = (uint32_t) accessSize(op->a);
 		uint32_t const rom = address & (SIZE_ROM - bytes);
-		int32_t const after = cyc + 2 + (op->b ? stopPenalty(gba, cyc) : 0) + (bytes == 4 ? gba->waitN32 : gba->waitN16)[region];
-		if (after < 0 && romAnswers(gba, address, rom)) {
+		int32_t const after = cyc + 2 + (op->b ? stopPenalty(gba, cyc, base) : 0) + (bytes == 4 ? gba->waitN32 : gba->waitN16)[region];
+		if (USUAL(after < 0 && romAnswers(gba, address, rom))) {
 			cyc = after;
 			cpu->prefetching = false;
 			r[15] = loadData(op->a, &gba->rom[rom], address);
 			NEXT();
 		}
 	}
+	BASE_OUT();
 	uint64_t const got = otherLoad(gba, op, op->a, address, cyc);
+	BASE_IN();
 	cyc = (int32_t) (got >> 32);
 	r[15] = (uint32_t) got;
 	NEXT();
@@ -1047,7 +1105,9 @@ DO_GO_ARM:
 	GOING();
 arm: {
 	key &= ~1u;
+	BASE_OUT();
 	int32_t const cost = refill(gba, key, false, cyc);
+	BASE_IN();
 	if (RARE(cost < 0)) {
 		goto reload;
 	}
@@ -1059,7 +1119,9 @@ DO_GO_THUMB:
 	GOING();
 thumb: {
 	key |= 1;
+	BASE_OUT();
 	int32_t const cost = refill(gba, key & ~1u, true, cyc);
+	BASE_IN();
 	if (RARE(cost < 0)) {
 		goto reload;
 	}
@@ -1110,7 +1172,9 @@ DO_FORM:
 	GO();
 
 DO_IDLE:
+	BASE_OUT();
 	cyc += idleSkip(gba, op, cyc);
+	BASE_IN();
 	op += 1 + op->a;
 	GO();
 
