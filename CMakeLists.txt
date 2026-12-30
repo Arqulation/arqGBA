@@ -132,6 +132,10 @@ target_link_libraries(leancmp arq_gba m pthread ZLIB::ZLIB)
 # The recompiler, the block interpreter and the interpreter against each other, a frame at a time
 add_executable(corecmp EXCLUDE_FROM_ALL tests/corecmp.c)
 target_link_libraries(corecmp arq_gba m pthread ZLIB::ZLIB)
+# and on random programs, against the interpreter: the recompiler, or with ARQ_GBA_OPS set the block
+# interpreter
+add_executable(corefuzz EXCLUDE_FROM_ALL tests/cpufuzz.c tests/oracle-arq_gba.c tests/oracle-interpreter.c)
+target_link_libraries(corefuzz arq_gba m pthread ZLIB::ZLIB)
 
 # Loading a state keeps the code compiled from RAM, but that of the words the state holds differently
 if(ARQ_GBA_JIT AND BACKEND)
