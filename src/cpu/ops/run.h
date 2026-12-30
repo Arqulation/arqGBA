@@ -194,13 +194,13 @@ static __attribute__((noinline)) uint64_t otherLoad(struct GBA* gba, const union
 		if (!gba->vramStall && at < SIZE_VRAM && cyc + cycles < 0) {
 			return both(loadData(kind, &gba->vram[at & ~(uint32_t) (size - 1)], address), cyc + cycles);
 		}
-	} else if (region == REGION_IO && size == 2 && cyc + 2 < 0) {
+	} else if (region == REGION_IO && size <= 2 && cyc + 2 < 0) {
 		// The registers games poll that ioRead returns as stored
 		uint32_t const reg = address & 0xFFFFFE;
 		bool const stored = !reg || reg == REG_KEYINPUT || ((reg == REG_DISPSTAT || reg == REG_VCOUNT) && before(gba, cyc + 2, gba->video.stableUntil)) ||
 		                    (reg == REG_IF && before(gba, cyc + 2, gba->irq.ifStable));
 		if (stored) {
-			return both(loadData(kind, (const uint8_t*) gba->io + reg, address), cyc + 2);
+			return both(loadData(kind, (const uint8_t*) gba->io + (address & 0xFFFFFF & ~(uint32_t) (size - 1)), address), cyc + 2);
 		}
 	}
 	return busAccess(gba, op, kind, address, 0, cyc);
