@@ -673,7 +673,7 @@ static uint8_t* emitMemRoutine(struct Jit* jit, struct Emitter* e, int kind, boo
 	xAluI(e, X_CMP, 4, R(RAX), REGION_VRAM);
 	toVram = xJcc(e, CC_E, NULL);
 	uint8_t* toIo = NULL;
-	if (kind == MEM_LOAD16 || kind == MEM_LOADS16) {
+	if (!store && size <= 2) {
 		xAluI(e, X_CMP, 4, R(RAX), REGION_IO);
 		toIo = xJcc(e, CC_E, NULL);
 	}
@@ -828,6 +828,10 @@ static uint8_t* emitMemRoutine(struct Jit* jit, struct Emitter* e, int kind, boo
 		patchHere(e, toLoad);
 		patchHere(e, toPlain[0]);
 		patchHere(e, toPlain[4]);
+		if (size == 1) {
+			xMovRR(e, 4, RAX, RCX);
+			xAluI(e, X_AND, 4, R(RAX), 0xFFFFFF);
+		}
 		emitLoadData(e, kind, R15, OFF(io));
 		xAluI(e, X_ADD, 4, R(R14), fixed);
 		xRet(e);

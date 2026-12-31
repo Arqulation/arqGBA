@@ -696,7 +696,7 @@ static uint8_t* emitMemRoutine(struct Jit* jit, struct Emitter* e, int kind, boo
 	aDpImm(e, A_SUBS_IMM, ZR, 2, REGION_VRAM);
 	uint8_t* toVram = aBcond(e, C_EQ, NULL);
 	uint8_t* toIo = NULL;
-	if (kind == MEM_LOAD16 || kind == MEM_LOADS16) {
+	if (!store && size <= 2) {
 		aDpImm(e, A_SUBS_IMM, ZR, 2, REGION_IO);
 		toIo = aBcond(e, C_EQ, NULL);
 	}
@@ -828,6 +828,9 @@ static uint8_t* emitMemRoutine(struct Jit* jit, struct Emitter* e, int kind, boo
 		patchHere(e, toLoad);
 		patchHere(e, toDispcnt);
 		patchHere(e, toKeys);
+		if (size == 1) {
+			aAndBits(e, 4, 0, 0, 24);
+		}
 		aAddImmX(e, 3, R_GBA, OFF(io));
 		emitLoadData(e, kind);
 		aDpImm(e, A_ADD_IMM, R_CYC, R_CYC, fixed);

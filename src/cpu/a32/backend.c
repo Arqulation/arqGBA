@@ -671,7 +671,7 @@ static uint8_t* emitMemRoutine(struct Jit* jit, struct Emitter* e, int kind, boo
 	aDpI(e, C_AL, D_CMP, true, 0, R0, REGION_VRAM);
 	uint8_t* toVram = aB(e, C_EQ, NULL);
 	uint8_t* toIo = NULL;
-	if (kind == MEM_LOAD16 || kind == MEM_LOADS16) {
+	if (!store && size <= 2) {
 		aDpI(e, C_AL, D_CMP, true, 0, R0, REGION_IO);
 		toIo = aB(e, C_EQ, NULL);
 	}
@@ -833,9 +833,16 @@ static uint8_t* emitMemRoutine(struct Jit* jit, struct Emitter* e, int kind, boo
 		patchHere(e, toLoad);
 		patchHere(e, toPlain[0]);
 		patchHere(e, toPlain[4]);
+		if (size == 1) {
+			aUbfx(e, R0, R1, 0, 24);
+		}
 		fieldAddr(e, R3, OFF(io));
 		emitLoadData(e, kind, R3);
 		aDpI(e, C_AL, D_ADD, false, R_CYC, R_CYC, fixed);
+		if (romCode && size == 1) {
+			// (a halfword's test of the address leaves it so)
+			emitMissSignal(e, kind, false);
+		}
 		aBx(e, LR);
 	}
 
