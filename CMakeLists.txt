@@ -110,8 +110,14 @@ check_ipo_supported(RESULT ipo)
 if(ipo)
 	set_property(TARGET arq_gba PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
 	# By itself: its size changes how the rest is inlined, which costs the recompiler's slow accesses.
-	set_source_files_properties(src/cpu/ops/backend.c PROPERTIES COMPILE_OPTIONS -fno-lto)
+	set(OPS_FLAGS -fno-lto)
 endif()
+# Clang takes minutes to copy every operation's jump to the next into the operations before it, and
+# the copies are no faster.
+if(CMAKE_C_COMPILER_ID MATCHES "Clang")
+	list(APPEND OPS_FLAGS -mllvm -tail-dup-indirect-size=0)
+endif()
+set_source_files_properties(src/cpu/ops/backend.c PROPERTIES COMPILE_OPTIONS "${OPS_FLAGS}")
 target_include_directories(arq_gba PUBLIC src)
 
 # arqGB, the Game Boy and Game Boy Color, is Arqulators' (arqulators-gb)
